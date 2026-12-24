@@ -21,8 +21,21 @@ public struct ScanSummary: Codable, Sendable, Equatable {
     var fullSizes: [Int64] = []
     var kinds: [Kind] = []
     var unreadable: Set<Int32> = []
+    /// Space in use on the whole drive, measured by macOS. Only for scans of a drive.
+    public var used: Int64?
 
-    public init(_ tree: FileTree) {
+    /// Which data the big files hold, and where it was counted. Lets a comparison follow data that
+    /// was moved, or whose space is counted at another copy now.
+    struct CountedData: Codable, Equatable {
+        var id: UInt64
+        var size: Int64
+        var place: Int32
+    }
+
+    var counted: [CountedData] = []
+
+    public init(_ tree: FileTree, used: Int64? = nil) {
+        self.used = used
         // Children come after their folder in the tree, so one backwards pass adds everything up.
         var full = [Int64](repeating: 0, count: tree.count)
         for index in stride(from: tree.count - 1, through: 0, by: -1) where !tree.flags[index].contains(.removed) {
@@ -54,6 +67,25 @@ public struct ScanSummary: Codable, Sendable, Equatable {
             fullSizes.append(full[index])
             kinds.append(kind)
         }
+        for index in 0 ..< tree.count where Self.isTracked(NodeID(index), in: tree) {
+            // The file itself if it's listed, or else the closest folder that is.
+            var node = index
+            while places[node] < 0, node > 0 {
+                node = Int(tree.parents[node])
+            }
+            if places[node] >= 0 {
+                counted.append(.init(id: tree.cloneIDs[index], size: tree.allocatedSizes[index], place: places[node]))
+            }
+        }
+    }
+
+    /// Big files, and smaller ones that share storage. Only on drives that give data a lasting ID.
+    static func isTracked(_ node: NodeID, in tree: FileTree) -> Bool {
+        let index = Int(node)
+        guard tree.kinds[index] == .file, tree.cloneIDs[index] != 0,
+              tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), tree.allocatedSizes[index] >= smallestFolder
+        else { return false }
+        return tree.allocatedSizes[index] >= smallestFile || tree.sharedStorage(node) != nil
     }
 
     public var totalSize: Int64 {
@@ -64,6 +96,7 @@ public struct ScanSummary: Codable, Sendable, Equatable {
     public var isValid: Bool {
         let count = names.count
         return count > 0 && [parents.count, sizes.count, fullSizes.count, kinds.count].allSatisfy { $0 == count }
+            && counted.allSatisfy { $0.place >= 0 && Int($0.place) < count }
             && parents[0] == -1 && parents.indices.dropFirst().allSatisfy { parents[$0] >= 0 && Int(parents[$0]) < $0 }
     }
 }
@@ -99,15 +132,19 @@ public struct ScanComparison: Sendable, Equatable {
     public var newlyReadable: Int64 = 0
     public var noLongerReadable: Int64 = 0
 
-    public init(from old: ScanSummary, to new: ScanSummary, limit: Int = 100) {
+    /// `tree` is the scan that `new` was made from.
+    public init(from old: ScanSummary, to new: ScanSummary, of tree: FileTree, limit: Int = 100) {
         var merged = MergedSummary(old, new)
         merged.leaveOutUnreadable()
+        merged.followData(from: old, to: new, of: tree)
         newlyReadable = merged.newlyReadable
         noLongerReadable = merged.noLongerReadable
-        // For a whole drive, this is the change in used space. What couldn't be read is part of
-        // "not accounted for" there, so the total holds either way.
-        let isDrive = merged.hasSynthetic
-        total = isDrive ? new.totalSize - old.totalSize : merged.after[0] - merged.before[0]
+        // For a whole drive, macOS knows better than the sum of its files.
+        total = if let before = old.used, let after = new.used {
+            after - before
+        } else {
+            merged.after[0] - merged.before[0]
+        }
         grew = merged.explain(isGrowth: true, limit: limit)
         shrank = merged.explain(isGrowth: false, limit: limit)
     }
@@ -128,6 +165,9 @@ private struct MergedSummary {
     private var isUnreadable: [Bool] = []
     private var children: [[Int]] = []
     private var isLeftOut: [Bool] = []
+    /// Where each item of the old and new summary ended up.
+    private var placesInOld: [Int] = []
+    private var placesInNew: [Int] = []
     private(set) var newlyReadable: Int64 = 0
     private(set) var noLongerReadable: Int64 = 0
 
@@ -142,6 +182,64 @@ private struct MergedSummary {
         add(old, isOld: true, &places)
         add(new, isOld: false, &places)
         isLeftOut = Array(repeating: false, count: names.count)
+    }
+
+    /// Data that is still on the drive but counted somewhere else hasn't grown or shrunk. Counts it
+    /// at its old place in both scans.
+    mutating func followData(from old: ScanSummary, to new: ScanSummary, of tree: FileTree) {
+        var before: [UInt64: ScanSummary.CountedData] = [:]
+        for data in old.counted {
+            before[data.id] = data
+        }
+        var known = Set<UInt64>()
+        func move(_ size: Int64, id: UInt64, to newPlace: Int) {
+            guard let data = before[id], known.insert(id).inserted else { return }
+            let oldPlace = placesInOld[Int(data.place)], size = min(size, data.size)
+            guard oldPlace != newPlace, !isLeftOutAnywhere(oldPlace), !isLeftOutAnywhere(newPlace) else { return }
+            var current = newPlace
+            while current >= 0 {
+                after[current] -= size
+                current = parents[current]
+            }
+            current = oldPlace
+            while current >= 0 {
+                after[current] += size
+                current = parents[current]
+            }
+        }
+        for data in new.counted {
+            move(data.size, id: data.id, to: placesInNew[Int(data.place)])
+        }
+        // A file that used to share its storage may be too small to be tracked now.
+        guard known.count < before.count else { return }
+        var path: [NodeID: Int] = [0: 0]
+        for index in 0 ..< tree.count where tree.kinds[index] == .file && before[tree.cloneIDs[index]] != nil {
+            guard tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), !known.contains(tree.cloneIDs[index])
+            else { continue }
+            move(tree.allocatedSizes[index], id: tree.cloneIDs[index], to: place(of: NodeID(index), in: tree, &path))
+        }
+    }
+
+    /// The listed item that contains a file, or is it.
+    private func place(of node: NodeID, in tree: FileTree, _ known: inout [NodeID: Int]) -> Int {
+        var result = 0
+        for step in tree.ancestors(node).reversed().dropFirst() + [node] {
+            let name = tree.rawName(step), kind: ScanSummary.Kind = tree.isDirectory(step) ? .folder : .file
+            guard let next = known[step] ?? children[result].first(where: { names[$0] == name && kinds[$0] == kind })
+            else { return result }
+            known[step] = next
+            result = next
+        }
+        return result
+    }
+
+    private func isLeftOutAnywhere(_ place: Int) -> Bool {
+        var current = place
+        while current >= 0 {
+            if isLeftOut[current] { return true }
+            current = parents[current]
+        }
+        return false
     }
 
     private mutating func add(_ summary: ScanSummary, isOld: Bool, _ places: inout [Key: Int]) {
@@ -185,10 +283,7 @@ private struct MergedSummary {
                 isUnreadable[place] = isBlocked
             }
         }
-    }
-
-    var hasSynthetic: Bool {
-        kinds.contains(.synthetic)
+        if isOld { placesInOld = mine } else { placesInNew = mine }
     }
 
     /// A folder that only one scan could read would look like it appeared or vanished. Takes such
@@ -230,30 +325,58 @@ private struct MergedSummary {
         return max(0, min((after[place] - before[place]) * sign, (fullAfter[place] - fullBefore[place]) * sign))
     }
 
+    /// The change of each item, or of the things inside it if those add up to more. A folder where
+    /// one big file replaced another hasn't changed in size, but something did happen in it.
+    private func activity(isGrowth: Bool) -> [Int64] {
+        var result = [Int64](repeating: 0, count: names.count)
+        var order: [Int] = [], stack = [0]
+        while let place = stack.popLast() {
+            order.append(place)
+            stack += children[place]
+        }
+        for place in order.reversed() where !isLeftOut[place] {
+            let own = change(place, isGrowth: isGrowth)
+            if isUnit(place) {
+                result[place] = own
+            } else {
+                result[place] = max(own, children[place].reduce(0) { $0 + result[$1] })
+            }
+            // Files under 10 MB weren't noted, so one that turns up may have been there all along.
+            let isInBoth = isInOld[place] && isInNew[place]
+            if kinds[place] == .file, !isInBoth, own < ScanSummary.smallestFile * 2 { result[place] = 0 }
+        }
+        return result
+    }
+
+    private func isUnit(_ place: Int) -> Bool {
+        kinds[place] != .folder || (place != 0 && FileTree.isUnitName(names[place]))
+    }
+
     /// The most specific items that explain the change: goes into a folder only while a few things
     /// inside it account for most of what happened.
     func explain(isGrowth: Bool, limit: Int) -> [ScanComparison.Change] {
         let smallest = ScanComparison.smallestChange
         let ignoresUnaccounted = newlyReadable > 0 || noLongerReadable > 0
+        let activity = activity(isGrowth: isGrowth)
         var result: [ScanComparison.Change] = []
         // The scanned folder itself is never the answer, so start with what's in it.
         var stack = children[0]
         while let place = stack.popLast() {
-            let amount = change(place, isGrowth: isGrowth)
-            guard amount >= smallest, !isLeftOut[place] else { continue }
+            guard activity[place] >= smallest else { continue }
             // Folders that became readable come out of "not accounted for".
             if ignoresUnaccounted, kinds[place] == .synthetic, names[place] == VolumeScan.unaccountedName { continue }
-            if kinds[place] == .folder, !FileTree.isUnitName(names[place]) {
-                let main = children[place].filter { child in
-                    let part = change(child, isGrowth: isGrowth)
-                    return !isLeftOut[child] && part >= smallest && Double(part) >= Double(amount) * 0.1
+            let amount = change(place, isGrowth: isGrowth)
+            if !isUnit(place) {
+                let main = children[place].filter {
+                    activity[$0] >= smallest && Double(activity[$0]) >= Double(amount) * 0.1
                 }
-                let explained = main.reduce(0) { $0 + change($1, isGrowth: isGrowth) }
-                if Double(explained) >= Double(amount) * 0.7 {
+                let explained = main.reduce(0) { $0 + activity[$1] }
+                if !main.isEmpty, amount < smallest || Double(explained) >= Double(amount) * 0.7 {
                     stack += main
                     continue
                 }
             }
+            guard amount >= smallest else { continue }
             let isThere = isGrowth ? isInOld[place] : isInNew[place]
             result.append(.init(
                 path: path(place), before: max(0, before[place]), after: max(0, after[place]), amount: amount,

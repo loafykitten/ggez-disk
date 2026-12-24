@@ -41,7 +41,7 @@ private func scan(_ files: [(String, Int64)], unaccounted: Int64? = nil) -> File
 
 struct ComparisonTests {
     private func compare(_ old: FileTree, _ new: FileTree) -> ScanComparison {
-        ScanComparison(from: ScanSummary(old), to: ScanSummary(new))
+        ScanComparison(from: ScanSummary(old), to: ScanSummary(new), of: new)
     }
 
     private func names(_ changes: [ScanComparison.Change]) -> [String] {
@@ -94,6 +94,9 @@ struct ComparisonTests {
     @Test func foldersReadableOnlyOnceAreNotGrowth() {
         let before = scan([("Library/Mail/!", 0), ("Library/x", 20 * mega)], unaccounted: 500 * mega)
         let after = scan([("Library/Mail/box", 450 * mega), ("Library/x", 20 * mega)], unaccounted: 50 * mega)
+        func compare(_ old: FileTree, _ new: FileTree) -> ScanComparison {
+            ScanComparison(from: ScanSummary(old, used: 520 * mega), to: ScanSummary(new, used: 520 * mega), of: new)
+        }
         let result = compare(before, after)
         #expect(result.grew.isEmpty && result.shrank.isEmpty)
         #expect(result.newlyReadable == 450 * mega)
@@ -111,22 +114,59 @@ struct ComparisonTests {
         #expect(result.total == 70 * mega)
     }
 
-    @Test func storageThatOnlyChangedOwnerIsNotGrowth() {
-        func linked(_ folders: [String]) -> FileTree {
-            var tree = FileTree(rootPath: "/r")
-            let first = tree.appendChildren(folders.map { item($0, folder: true) }, to: 0)
-            for index in folders.indices {
-                tree.appendChildren(
-                    [item("game", 500 * mega, id: 7, links: UInt32(folders.count))], to: first + NodeID(index)
-                )
-            }
-            tree.refresh()
-            return tree
+    /// The same data in each of these folders.
+    private func copies(in folders: [String], size: Int64 = 500 * mega) -> FileTree {
+        var tree = FileTree(rootPath: "/r")
+        let first = tree.appendChildren(folders.map { item($0, folder: true) }, to: 0)
+        for index in folders.indices {
+            tree.appendChildren(
+                [item("game", size, id: 7, links: UInt32(folders.count), cloneID: 70)], to: first + NodeID(index)
+            )
         }
-        // "A" owned the space. Without it, "B" is where it's counted.
-        let result = compare(linked(["A", "B"]), linked(["B"]))
-        #expect(result.grew.isEmpty)
-        #expect(compare(linked(["B"]), linked(["B", "C"])).grew.isEmpty) // A new link takes no space.
+        tree.refresh()
+        return tree
+    }
+
+    @Test(arguments: [500 * mega, 5 * mega])
+    func storageThatOnlyChangedOwnerIsNoChange(size: Int64) {
+        // "A" owned the space. Without it, "B" is where it's counted, and the other way round.
+        for (old, new) in [(["A", "B"], ["B"]), (["B"], ["A", "B"]), (["B"], ["B", "C"]), (["A", "B"], ["A"])] {
+            let result = compare(copies(in: old, size: size), copies(in: new, size: size))
+            #expect(result.grew.isEmpty && result.shrank.isEmpty, "\(old) to \(new)")
+        }
+    }
+
+    @Test func deletingEveryCopyIsAChange() {
+        let result = compare(copies(in: ["A", "B"]), scan([]))
+        #expect(result.shrank.reduce(0) { $0 + $1.amount } == 500 * mega)
+    }
+
+    @Test func movedFilesAreNoChange() {
+        let result = compare(copies(in: ["Downloads"]), copies(in: ["Movies"]))
+        #expect(result.grew.isEmpty && result.shrank.isEmpty)
+    }
+
+    @Test func oneBigFileReplacingAnotherIsSeen() {
+        let old = scan([("Users/me/Downloads/old.mov", 5000 * mega), ("Users/me/x", 20 * mega)])
+        let new = scan([("Users/me/Downloads/new.mov", 5000 * mega), ("Users/me/x", 20 * mega)])
+        let result = compare(old, new)
+        #expect(names(result.grew) == ["Users/me/Downloads/new.mov"])
+        #expect(names(result.shrank) == ["Users/me/Downloads/old.mov"])
+        #expect(result.total == 0)
+    }
+
+    @Test func crossingTheSizeThatIsRememberedIsNotNews() {
+        let small = scan([("a.bin", 9 * mega), ("b/x", 50 * mega)]), large = scan([
+            ("a.bin", 11 * mega),
+            ("b/x", 50 * mega),
+        ])
+        #expect(compare(small, large).grew.isEmpty)
+        #expect(compare(large, small).shrank.isEmpty)
+    }
+
+    @Test func theDriveTotalComesFromMacOS() {
+        let old = ScanSummary(scan([("a", 50 * mega)]), used: 100 * mega), tree = scan([("a", 900 * mega)])
+        #expect(ScanComparison(from: old, to: ScanSummary(tree, used: 130 * mega), of: tree).total == 30 * mega)
     }
 
     @Test func removedItemsAreNotInTheSummary() {

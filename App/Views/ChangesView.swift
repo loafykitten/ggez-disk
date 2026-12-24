@@ -156,9 +156,13 @@ private struct ChangeRow: View {
                     .background(.quaternary.opacity(0.5), in: .capsule)
                     .clipShape(.capsule)
             }
-            if let node, isGrowth, !change.isSynthetic {
-                BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+            // Always takes its space, so the bars line up.
+            Group {
+                if let node, isGrowth, !change.isSynthetic {
+                    BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+                }
             }
+            .frame(width: 20)
             VStack(alignment: .trailing, spacing: 2) {
                 Text((isGrowth ? "+" : "−") + change.amount.formattedSize).fontWeight(.medium).monospacedDigit()
                 Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit()
@@ -189,12 +193,21 @@ private struct ChangeRow: View {
     }
 
     private var location: String {
-        ([session.name] + row.change.path.dropLast().map { $0.replacing(":", with: "/") }).joined(separator: " › ")
+        if row.change.isSynthetic {
+            return row.change.path.last == VolumeScan.systemName
+                ? "The system itself" : "Snapshots, items in the Trash since the scan, and other hidden space"
+        }
+        return ([session.name] + row.change.path.dropLast().map { $0.replacing(":", with: "/") })
+            .joined(separator: " › ")
     }
 
     private var detail: String {
         let change = row.change
-        if change.isOnlyInOne { return isGrowth ? "new" : "gone" }
+        if change.isOnlyInOne {
+            // Small things aren't remembered, so one that shrank a lot can still be there.
+            if isGrowth { return "new" }
+            return row.node == nil ? "gone" : "now tiny"
+        }
         return "\(change.before.formattedSize) → \(change.after.formattedSize)"
     }
 }

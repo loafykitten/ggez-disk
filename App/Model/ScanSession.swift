@@ -102,6 +102,8 @@ final class ScanSession: Identifiable {
     private(set) var unreadableCount = 0
     /// Those that macOS keeps private. Full Disk Access opens most of them.
     private(set) var privateCount = 0
+    /// Those where something went wrong, rather than being off limits.
+    private(set) var failedCount = 0
     let changes = ScanChanges()
     var hidesUnreadableNotice = false
     var notice: String?
@@ -175,10 +177,14 @@ final class ScanSession: Identifiable {
         volume?.name ?? (PathMapper.system.finderPath(target.path) as NSString).lastPathComponent
     }
 
-    /// Names what is scanned in the history. A drive keeps its name in there wherever it's connected.
-    private var place: String {
-        if let volume { return volume.uuid.map { "volume:" + $0 } ?? "path:" + volume.mountPath }
-        return "folder:" + PathMapper.system.finderPath(target.path)
+    /// Names what is scanned in the history: by the drive's permanent ID, because names and
+    /// locations can belong to another drive next time.
+    private nonisolated static func place(of target: ScanTarget) -> String {
+        let drive = Volume.permanentID(at: target.path) ?? "none"
+        return switch target {
+        case let .volume(path): "volume:" + drive + (drive == "none" ? ":" + path : "")
+        case let .folder(path): "folder:" + drive + ":" + PathMapper.system.finderPath(path)
+        }
     }
 
     var tree: FileTree? {
@@ -269,7 +275,7 @@ final class ScanSession: Identifiable {
         let result = await scanner.run()
         ticker.cancel()
         let removals = removals
-        var finished: (tree: FileTree, unreadable: (all: Int, isPrivate: Int))
+        var finished: (tree: FileTree, unreadable: (all: Int, isPrivate: Int, hasFailed: Int))
         var applied: Int
         repeat {
             applied = removals.count
@@ -280,13 +286,15 @@ final class ScanSession: Identifiable {
                 return (tree, tree.unreadableCounts)
             }
         } while removals.count != applied && scanID == id
+        let target = target
+        let finishedPlace = await inBackground { _ in Self.place(of: target) }
         guard scanID == id else {
             return
         }
         self.scanner = nil
         waitingFolder = nil
         progress = result.progress
-        (unreadableCount, privateCount) = finished.unreadable
+        (unreadableCount, privateCount, failedCount) = finished.unreadable
         hidesUnreadableNotice = false
         elapsed = Date.now.timeIntervalSince(started)
 
@@ -308,7 +316,9 @@ final class ScanSession: Identifiable {
         let snapshot = TreeSnapshot(tree, scan: id)
         publish(snapshot)
         phase = .finished(result.outcome)
-        if result.outcome == .complete { changes.scanFinished(snapshot, place: place) }
+        if result.outcome == .complete {
+            changes.scanFinished(snapshot, place: finishedPlace, drivePath: volume?.scanPath)
+        }
         onTreeReplaced()
     }
 

@@ -144,6 +144,17 @@ public struct Volume: Identifiable, Hashable, Sendable {
         return device.firstMatch(of: /^\/dev\/disk[0-9]+/).map { String($0.output) } ?? device
     }
 
+    /// Space used by a drive's own files, as macOS measures it.
+    public static func usedSpace(at path: String) -> Int64? {
+        space(at: path).map { $0.has_used ? $0.used : max(0, $0.size - $0.available) }
+    }
+
+    /// The permanent ID of the drive that holds a path.
+    public static func permanentID(at path: String) -> String? {
+        let url = URL(filePath: path == "/" ? PathMapper.dataVolume : path)
+        return (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
+    }
+
     /// Free space right now, for measuring what an operation really gave back.
     public static func availableSpace(at path: String) -> Int64? {
         space(at: path)?.available

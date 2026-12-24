@@ -48,7 +48,8 @@ struct PerformanceTests {
         measure("cleanup ideas", limit: .milliseconds(1500)) { _ = CleanupIdea.find(in: tree) }
         measure("remember a scan", limit: .milliseconds(1500)) { _ = ScanSummary(tree) }
         let summary = ScanSummary(tree)
-        measure("compare scans", limit: .milliseconds(1500)) { _ = ScanComparison(from: summary, to: summary) }
+        measure("compare scans", limit: .milliseconds(1500)) { _ = ScanComparison(from: summary, to: summary, of: tree)
+        }
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         if let data = try? encoder.encode(summary), let packed = try? (data as NSData).compressed(using: .lzfse) {

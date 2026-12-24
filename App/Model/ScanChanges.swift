@@ -36,13 +36,18 @@ final class ScanChanges {
         var id: UUID
         var date: Date
         var place: String
+        /// For a whole drive, where to ask how full it is.
+        var drivePath: String?
     }
 
     @ObservationIgnored private let history: ScanHistory
     @ObservationIgnored private var current: Current?
     @ObservationIgnored private var chosen: UUID?
     @ObservationIgnored private var snapshot: TreeSnapshot?
+    /// The last piece of work. Each one waits for the one before, so saves happen in order and none
+    /// is lost; only the latest gets to show its result.
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var latest = 0
 
     init(history: ScanHistory = LaunchOptions.current.history) {
         self.history = history
@@ -50,7 +55,7 @@ final class ScanChanges {
 
     /// Forgets everything about the previous scan. Called before a new one is shown.
     func reset() {
-        task?.cancel()
+        latest += 1
         result = nil
         baselines = []
         isReady = false
@@ -60,8 +65,8 @@ final class ScanChanges {
         snapshot = nil
     }
 
-    func scanFinished(_ snapshot: TreeSnapshot, place: String) {
-        current = Current(id: snapshot.scan, date: .now, place: place)
+    func scanFinished(_ snapshot: TreeSnapshot, place: String, drivePath: String?) {
+        current = Current(id: snapshot.scan, date: .now, place: place, drivePath: drivePath)
         self.snapshot = snapshot
         update(savesScan: true)
     }
@@ -81,39 +86,42 @@ final class ScanChanges {
     func forgetEarlier() {
         guard let current, let snapshot else { return }
         let history = history
-        task?.cancel()
         result = nil
         baselines = []
-        task = Task {
+        chosen = nil
+        perform {
             // The scan on screen stays, as the starting point for next time.
-            await inBackground { _ in
-                history.forget(current.place)
-                _ = history.save(ScanSummary(snapshot.tree), id: current.id, date: current.date, for: current.place)
-            }
+            history.forget(current.place)
+            return Self.makeUpdate(snapshot, current: current, chosen: nil, savesScan: true, history: history)
         }
     }
 
     private nonisolated struct Update {
         var baselines: [ScanHistory.Record]
         var result: Result?
-        var isSaved: Bool
+        /// Nil when nothing had to be saved.
+        var isSaved: Bool?
     }
 
     private func update(savesScan: Bool) {
         guard let current, let snapshot else { return }
-        let history = history, chosen = chosen, previous = task
-        previous?.cancel()
+        let history = history, chosen = chosen
+        perform {
+            Self.makeUpdate(snapshot, current: current, chosen: chosen, savesScan: savesScan, history: history)
+        }
+    }
+
+    private func perform(_ work: @escaping @Sendable () -> Update) {
+        let previous = task
+        latest += 1
+        let number = latest
         task = Task {
-            // One at a time, so an older save can't land on top of a newer one.
             await previous?.value
-            guard !Task.isCancelled else { return }
-            let made = await Task.detached(priority: .userInitiated) {
-                Self.makeUpdate(snapshot, current: current, chosen: chosen, savesScan: savesScan, history: history)
-            }.value
-            guard !Task.isCancelled, self.current?.id == current.id else { return }
+            let made = await Task.detached(priority: .userInitiated, operation: work).value
+            guard number == latest else { return }
             baselines = made.baselines
             result = made.result
-            couldNotSave = !made.isSaved
+            if let isSaved = made.isSaved { couldNotSave = !isSaved }
             isReady = true
         }
     }
@@ -121,8 +129,9 @@ final class ScanChanges {
     private nonisolated static func makeUpdate(
         _ snapshot: TreeSnapshot, current: Current, chosen: UUID?, savesScan: Bool, history: ScanHistory
     ) -> Update {
-        let tree = snapshot.tree, summary = ScanSummary(tree)
-        let isSaved = !savesScan || history.save(summary, id: current.id, date: current.date, for: current.place)
+        let tree = snapshot.tree
+        let summary = ScanSummary(tree, used: current.drivePath.flatMap(Volume.usedSpace))
+        let isSaved = !savesScan ? nil : history.save(summary, id: current.id, date: current.date, for: current.place)
         let records = history.records(for: current.place)
         var earlier = records.filter { $0.id != current.id && $0.date <= current.date }
         let preferred = earlier.first { $0.id == chosen } ?? history.baseline(
@@ -134,7 +143,7 @@ final class ScanChanges {
         var baseline = preferred
         while let candidate = baseline {
             if let old = history.summary(candidate) {
-                let comparison = ScanComparison(from: old, to: summary)
+                let comparison = ScanComparison(from: old, to: summary, of: tree)
                 func rows(_ changes: [ScanComparison.Change]) -> [Row] {
                     changes.map { change in
                         let path = (tree.rootPath == "/" ? "" : tree.rootPath) + "/" + change.path

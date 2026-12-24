@@ -36,6 +36,8 @@ public struct FileTree: Sendable {
         /// Couldn't be listed because of macOS privacy protection, which Full Disk Access lifts for
         /// most folders. Others belong to the system or another account.
         public static let isPrivate = Flags(rawValue: 1 << 8)
+        /// Couldn't be listed because something went wrong, rather than for lack of permission.
+        public static let hasFailed = Flags(rawValue: 1 << 9)
     }
 
     public static let root: NodeID = 0
@@ -246,12 +248,15 @@ public struct FileTree: Sendable {
 
     /// Counts folders that couldn't be read, leaving out the ones macOS keeps at the top of every
     /// drive. `isPrivate` are those that Full Disk Access might open.
-    public var unreadableCounts: (all: Int, isPrivate: Int) {
+    public var unreadableCounts: (all: Int, isPrivate: Int, hasFailed: Int) {
         let ignored: Set = [
             ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems", ".Trashes", ".Trash",
         ]
         let folders = unreadableFolders.filter { !(parents[Int($0)] == Self.root && ignored.contains(rawName($0))) }
-        return (folders.count, folders.count { flags[Int($0)].contains(.isPrivate) })
+        return (
+            folders.count, folders.count { flags[Int($0)].contains(.isPrivate) },
+            folders.count { flags[Int($0)].contains(.hasFailed) }
+        )
     }
 
     func sharedStorage(_ node: NodeID) -> SharedStorage? {

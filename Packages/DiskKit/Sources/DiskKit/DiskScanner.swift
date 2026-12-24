@@ -260,7 +260,12 @@ public final class DiskScanner: Sendable {
         let code = errno
         opening.end(folder.node)
         guard descriptor >= 0 else {
-            listing.problem = code == ENOENT ? .vanished : code == EPERM ? .isPrivate : .unreadable
+            listing.problem = switch code {
+            case ENOENT: .vanished
+            case EPERM: .isPrivate
+            case EACCES: .noPermission
+            default: .unreadable
+            }
             return listing
         }
         defer { close(descriptor) }
@@ -359,8 +364,9 @@ public final class DiskScanner: Sendable {
             state.progress.bytes += bytes
             state.progress.currentPath = folder.path
             switch listing.problem {
-            case .unreadable, .isPrivate:
+            case .unreadable, .isPrivate, .noPermission:
                 if listing.problem == .isPrivate { state.tree.setFlag(.isPrivate, on: folder.node) }
+                if listing.problem == .unreadable { state.tree.setFlag(.hasFailed, on: folder.node) }
                 state.tree.setFlag(.unreadable, on: folder.node)
                 state.progress.unreadable += 1
             case .otherVolume: state.tree.setFlag(.mountPoint, on: folder.node)
@@ -397,7 +403,7 @@ private struct Listing {
     var problem: Problem?
 
     enum Problem {
-        case unreadable, isPrivate, vanished, otherVolume
+        case unreadable, isPrivate, noPermission, vanished, otherVolume
     }
 }
 

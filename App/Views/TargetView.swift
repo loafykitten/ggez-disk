@@ -122,7 +122,7 @@ struct TargetView: View {
             ) {
                 Button("Give Access…") { model.showsAccessGuide = true }
             }
-        } else if session.unreadableCount > 0, !isStartup {
+        } else if session.failedCount > 0 || (session.unreadableCount > 0 && !isStartup) {
             // On the startup drive, what's left belongs to macOS itself. That's normal, and only
             // mentioned where the unaccounted space is explained.
             Banner(

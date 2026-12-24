@@ -325,7 +325,7 @@ enum SyntheticInfo {
         var text = "Space in use that isn't in any file GGEZ Disk could see. It can be snapshots "
             + "(kept by Time Machine or macOS updates), file-system overhead, folders that couldn't be "
             + "read, or things moved to the Trash since the scan."
-        let system = session.unreadableCount - session.privateCount
+        let system = session.unreadableCount - session.privateCount - session.failedCount
         if session.privateCount > 0 {
             text += " In this scan, macOS kept \(session.privateCount.counted("folder")) private."
         }
