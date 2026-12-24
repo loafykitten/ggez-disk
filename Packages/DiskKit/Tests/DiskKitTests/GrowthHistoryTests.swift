@@ -46,7 +46,12 @@ struct GrowthHistoryTests {
     }
 
     @Test func findsWhatKeepsGrowing() {
-        let result = history([["a": 1000, "b": 1000], ["a": 1300, "b": 900], ["a": 1290, "b": 1000], ["a": 1700, "b": 950]])
+        let result = history([
+            ["a": 1000, "b": 1000],
+            ["a": 1300, "b": 900],
+            ["a": 1290, "b": 1000],
+            ["a": 1700, "b": 950],
+        ])
         #expect(result.items.map(\.path) == [["a"]])
         #expect(result.items.first?.pattern == .keepsGrowing)
         #expect(result.items.first?.amount == 700 * Self.mega)
@@ -54,14 +59,27 @@ struct GrowthHistoryTests {
 
     @Test func aFolderAboveIsToldWhenMuchElseChanges() {
         let result = history([
-            ["a": 9000, "a/x": 1000, "a/y": 1000], ["a": 100, "a/x": 0, "a/y": 0], ["a": 9000, "a/x": 1000, "a/y": 1000],
+            ["a": 9000, "a/x": 1000, "a/y": 1000], ["a": 100, "a/x": 0, "a/y": 0], [
+                "a": 9000,
+                "a/x": 1000,
+                "a/y": 1000,
+            ],
         ])
-        #expect(result.items.map(\.path) == [["a"], ["a", "x"], ["a", "y"]] || result.items.map(\.path) == [["a"], ["a", "y"], ["a", "x"]])
+        #expect(result.items.map(\.path) == [["a"], ["a", "x"], ["a", "y"]] || result.items.map(\.path) == [
+            ["a"],
+            ["a", "y"],
+            ["a", "x"],
+        ])
     }
 
     @Test func unreadableIsNotEmpty() {
         #expect(history([["a": 3000], ["a": nil], ["a": 3000]]).items.isEmpty)
-        #expect(history([["a": 3000, "a/b": 3000], ["a": nil, "a/b": 0], ["a": 3000, "a/b": 3000], ["a": 3000, "a/b": 3000]]).items.isEmpty)
+        #expect(history([
+            ["a": 3000, "a/b": 3000],
+            ["a": nil, "a/b": 0],
+            ["a": 3000, "a/b": 3000],
+            ["a": 3000, "a/b": 3000],
+        ]).items.isEmpty)
     }
 
     @Test func needsEnoughScansAndEnoughSize() {
@@ -72,8 +90,11 @@ struct GrowthHistoryTests {
 
     @Test func storageChangingOwnerIsNotGrowth() {
         var scans = [["a": 3000], ["a": 0], ["a": 3000]].map(summary)
-        for index in scans.indices { scans[index].fullSizes = [0, 3000 * Self.mega] }
-        let result = GrowthHistory(scans.enumerated().map { (Date(timeIntervalSince1970: Double($0.offset)), $0.element) })
+        for index in scans.indices {
+            scans[index].fullSizes = [0, 3000 * Self.mega]
+        }
+        let result = GrowthHistory(scans.enumerated()
+            .map { (Date(timeIntervalSince1970: Double($0.offset)), $0.element) })
         #expect(result.items.isEmpty)
     }
 }

@@ -15,7 +15,8 @@ struct ProcessTests {
     @Test func `helper programs are counted with their app`() {
         let process = RunningProcess(
             pid: 1, parent: 1, user: 501, name: "Web Helper",
-            path: "/Applications/Some App.app/Contents/Frameworks/Web Helper.app/Contents/MacOS/Web Helper", started: nil
+            path: "/Applications/Some App.app/Contents/Frameworks/Web Helper.app/Contents/MacOS/Web Helper",
+            started: nil
         )
         #expect(process.appPath == "/Applications/Some App.app")
         #expect(process.displayName == "Some App")
@@ -79,7 +80,9 @@ struct ProcessTests {
         let before = try #require(Usage.usage(of: getpid()))
         var sum = 0.0
         let end = Date.now.addingTimeInterval(0.2)
-        while Date.now < end { sum += sin(sum + 1) }
+        while Date.now < end {
+            sum += sin(sum + 1)
+        }
         let after = try #require(Usage.usage(of: getpid()))
         // Other tests run at the same time, so only the lower end is certain.
         #expect(after.cpu - before.cpu > 100_000_000)
@@ -121,7 +124,8 @@ struct WriteTraceTests {
             "13:07:37.284406  open              F=4        (RWC_T__________)  absolute.bin                         0.000076   dd.1090880"
         ) == .init(process: "dd", name: "absolute.bin", bytes: 0))
         #expect(Self.entry(
-            "13:07:37.336861  open              F=3        (_WC_T______X___)  sub folder/relative file.txt         0.000093   Python.1090884"
+            "13:07:37.336861  open              F=3        (_WC_T______X___)  sub folder/relative file.txt "
+                + "        0.000093   Python.1090884"
         ) == .init(process: "Python", name: "sub folder/relative file.txt", bytes: 0))
         #expect(Self.entry(
             "13:07:44.060498  open              F=4        (R_____N____X___)  /private/tmp/x                       0.000020   rm.1091128"
@@ -136,13 +140,27 @@ struct WriteTraceTests {
             "13:07:51.004638    WrData[A]       D=0x041a1e90  B=0x100000 /dev/disk3s1  absolute.bin             0.000468 W dd.1091300"
         ) == .init(process: "dd", name: "absolute.bin", bytes: 1 << 20))
         #expect(Self.entry(
-            "13:07:51.031581    WrData[S]       D=0x011c4927  B=0x4a000  /dev/disk3s1  sub folder/a 1.500000 b.txt  0.000097 W Web Content (Beta).1091304"
+            "13:07:51.031581    WrData[S]       D=0x011c4927  B=0x4a000  /dev/disk3s1  sub folder/a 1.500000 b.txt "
+                + " 0.000097 W Web Content (Beta).1091304"
         ) == .init(process: "Web Content (Beta)", name: "sub folder/a 1.500000 b.txt", bytes: 0x4A000))
         // Without a name there's nothing to say.
-        #expect(Self.entry("13:07:49.306434    WrData[S]       D=0x00034099  B=0x5a     /dev/disk3s1       0.000097 W OBS.12") == nil)
+        #expect(Self
+            .entry(
+                "13:07:49.306434    WrData[S]       D=0x00034099  B=0x5a     /dev/disk3s1       0.000097 W OBS.12"
+            ) ==
+            nil)
     }
 
-    @Test(arguments: ["", " ", "x", "13:07:49.306434  open", "13:07:49.306434  open  F=3 (_W)", "a  WrData[A]  B=0x", ".1", "  .  ."])
+    @Test(arguments: [
+        "",
+        " ",
+        "x",
+        "13:07:49.306434  open",
+        "13:07:49.306434  open  F=3 (_W)",
+        "a  WrData[A]  B=0x",
+        ".1",
+        "  .  ."
+    ])
     func `survives nonsense`(_ line: String) {
         #expect(Self.entry(line) == nil)
     }
@@ -153,6 +171,9 @@ struct WriteTraceTests {
             tally.add("13:07:51.0  WrData[A]  D=0x1  B=0x10 /dev/disk3s1  \(name)   0.000468 W dd.1")
         }
         #expect(tally.trace.isTruncated)
-        #expect(tally.trace.entries == [.init(process: "dd", name: "a", bytes: 32), .init(process: "dd", name: "b", bytes: 16)])
+        #expect(tally.trace.entries == [
+            .init(process: "dd", name: "a", bytes: 32),
+            .init(process: "dd", name: "b", bytes: 16),
+        ])
     }
 }

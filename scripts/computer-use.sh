@@ -19,14 +19,14 @@ sleep 1
 if pgrep -x "GGEZ System" >/dev/null; then echo "GGEZ System is open; quit it first" >&2; exit 1; fi
 id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 open -n "$app" --args --confine-operations-to /Volumes/GGEZTest --confine-operations-to /Volumes/GGEZDest \
-  --screen AW2725DF "$@"
+  --screen "${GGEZ_SCREEN:-DELL}" "$@"
 sleep 3
 pgrep -x "GGEZ System" >/dev/null || { echo "the app didn't start" >&2; exit 1; }
 
 cat > "$out/prompt.md" <<PROMPT
 You are verifying a macOS app for Claude. Verification only: do not modify repository files, fix bugs, commit, or change system settings.
 
-App: "GGEZ System" (bundle id $id, at $app), a disk space analyser. Its window shows a purple "Test mode" strip; if you see a window without it, stop immediately and report that. Never launch the app yourself. It is ALREADY RUNNING on the display named AW2725DF. Use computer use to operate it.
+App: "GGEZ System" (bundle id $id, at $app), a disk space analyser. Its window shows a purple "Test mode" strip; if you see a window without it, stop immediately and report that. Never launch the app yourself. It is ALREADY RUNNING on the display named ${GGEZ_SCREEN:-DELL}. Use computer use to operate it.
 Artifact directory for screenshots: $out
 
 Hard rules:

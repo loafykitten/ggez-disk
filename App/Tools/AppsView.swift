@@ -1,0 +1,302 @@
+import Observation
+import SwiftUI
+import SystemKit
+
+@Observable
+final class AppsModel {
+    enum Order: String, CaseIterable, Identifiable {
+        case name = "Name", size = "Size", changed = "Changed"
+        var id: Self {
+            self
+        }
+    }
+
+    private(set) var apps: [InstalledApp]?
+    private(set) var sizes: [String: Int64] = [:]
+    private(set) var related: [String: [RelatedItem]] = [:]
+    private(set) var intel: [IntelItem]?
+    private(set) var isLoading = false
+    var selection: String?
+    var order = Order.size
+    var filter = ""
+    var showsIntelOnly = false
+
+    @ObservationIgnored private unowned let system: SystemModel
+
+    init(system: SystemModel) {
+        self.system = system
+    }
+
+    func load(again: Bool = false) async {
+        if again { (sizes, related, intel) = ([:], [:], nil) }
+        isLoading = true
+        defer { isLoading = false }
+        let found = await system.source.apps()
+        guard !Task.isCancelled else { return }
+        apps = found
+        if selection == nil || !found.contains(where: { $0.id == selection }) { selection = found.first?.id }
+        // Big apps have hundreds of thousands of files. A few at a time keeps the Mac usable.
+        let source = system.source
+        await withTaskGroup(of: (String, Int64).self) { group in
+            var waiting = found.filter { sizes[$0.path] == nil }.makeIterator()
+            for _ in 0 ..< 4 {
+                if let app = waiting.next() { group.addTask { await (app.path, source.size(of: app.path)) } }
+            }
+            for await (path, size) in group {
+                if Task.isCancelled { return }
+                sizes[path] = size
+                if let app = waiting.next() { group.addTask { await (app.path, source.size(of: app.path)) } }
+            }
+        }
+        if intel == nil, !Task.isCancelled {
+            let items = await source.intelItems(in: found)
+            if !Task.isCancelled { intel = items }
+        }
+    }
+
+    func loadRelated(_ app: InstalledApp) async {
+        guard related[app.path] == nil else { return }
+        let items = await system.source.related(to: app)
+        if !Task.isCancelled { related[app.path] = items }
+    }
+
+    func intelParts(of app: InstalledApp) -> [IntelItem] {
+        (intel ?? []).filter { $0.kind == .part(of: app.path) }
+    }
+
+    var looseIntel: [IntelItem] {
+        (intel ?? []).filter { $0.kind == .plugin || $0.kind == .tool }
+    }
+
+    var shown: [InstalledApp] {
+        let withParts = Set((intel ?? []).compactMap { item in
+            if case let .part(app) = item.kind { app } else { nil }
+        })
+        let apps = (apps ?? []).filter { app in
+            (filter.isEmpty || app.name.localizedCaseInsensitiveContains(filter))
+                && (!showsIntelOnly || app.architectures.isIntelOnly || withParts.contains(app.path))
+        }
+        return switch order {
+        case .name: apps
+        case .size: apps.sorted { (sizes[$0.path] ?? 0, $1.name) > (sizes[$1.path] ?? 0, $0.name) }
+        case .changed: apps.sorted { ($0.changed ?? .distantPast) > ($1.changed ?? .distantPast) }
+        }
+    }
+}
+
+struct AppsView: View {
+    @Bindable var state: AppsModel
+
+    init(model: AppsModel) {
+        state = model
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ToolHeader(
+                tool: .apps,
+                note: "macOS 28 drops support for most Intel apps. Nothing can be removed from here."
+            ) {
+                RefreshButton(isLoading: state.isLoading) { Task { await state.load(again: true) } }
+            }
+            Divider()
+            if state.apps == nil {
+                Loading()
+            } else {
+                HSplitView {
+                    list.frame(minWidth: 300, idealWidth: 380, maxWidth: 520)
+                    detail.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+        .task { await state.load() }
+    }
+
+    private var list: some View {
+        VStack(spacing: 0) {
+            HStack {
+                TextField("Filter", text: $state.filter).textFieldStyle(.roundedBorder)
+                Picker("Sort by", selection: $state.order) {
+                    ForEach(AppsModel.Order.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden().fixedSize()
+                Toggle("Intel", isOn: $state.showsIntelOnly).toggleStyle(.button)
+                    .help("Only apps that are made for Intel, or have parts that are")
+            }
+            .padding(10)
+            Divider()
+            if state.shown.isEmpty {
+                EmptyResult(
+                    title: "No apps", symbol: "square.grid.2x2",
+                    text: state
+                        .showsIntelOnly ?
+                        (state.intel == nil ? "Still looking inside your apps…" : "All your apps run natively.") : "Nothing matches."
+                )
+            } else {
+                List(state.shown, selection: $state.selection) { AppRow(app: $0, size: state.sizes[$0.path]).tag($0.id)
+                }
+            }
+            if !state.looseIntel.isEmpty { LooseIntel(items: state.looseIntel) }
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let app = state.apps?.first(where: { $0.id == state.selection }) {
+            AppDetail(model: state, app: app).id(app.id)
+        } else {
+            EmptyResult(title: "Choose an app", symbol: "square.grid.2x2", text: "")
+        }
+    }
+}
+
+private struct AppRow: View {
+    let app: InstalledApp
+    let size: Int64?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            IconView(image: PathIcon.image(app.path), size: 28)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(app.name).lineLimit(1)
+                Text(app.version.isEmpty ? "No version" : app.version).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            if app.architectures.isIntelOnly { Tag(text: "Intel", symbol: "cpu", tint: .orange) }
+            if let size {
+                Text(size.formattedSize).foregroundStyle(.secondary).monospacedDigit()
+            } else {
+                ProgressView().controlSize(.mini)
+            }
+        }
+        .padding(.vertical, 2)
+        .contextMenu { PathMenu(path: app.path) }
+    }
+}
+
+/// Plug-ins and tools outside of apps.
+private struct LooseIntel: View {
+    let items: [IntelItem]
+    @State private var isShown = false
+
+    var body: some View {
+        Divider()
+        Button { isShown = true } label: {
+            Label(
+                "\(items.count.counted("Intel plug-in or tool", "Intel plug-ins and tools")) outside of apps",
+                systemImage: "puzzlepiece.extension"
+            )
+            .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
+        }
+        .buttonStyle(.plain).padding(10)
+        .popover(isPresented: $isShown) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Made for Intel only").font(.headline)
+                Text("Look for newer versions of these before you update to macOS 28.").foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(items) { item in
+                            HStack {
+                                PathText(path: item.path)
+                                Spacer(minLength: 8)
+                                Button("Show") { showInFinder(item.path) }.controlSize(.small)
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+            .padding(16).frame(width: 460)
+        }
+    }
+}
+
+private struct AppDetail: View {
+    let model: AppsModel
+    let app: InstalledApp
+
+    var body: some View {
+        let related = model.related[app.path], size = model.sizes[app.path]
+        let certain = (related ?? []).filter { $0.evidence == .certain }.reduce(0) { $0 + $1.size }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 14) {
+                    IconView(image: PathIcon.image(app.path), size: 56)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.name).font(.title2.weight(.semibold))
+                        Text(app.version.isEmpty ? "No version" : "Version \(app.version)").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Show in Finder") { showInFinder(app.path) }
+                }
+                HStack(spacing: 12) {
+                    StatTile(title: "App", value: size?.formattedSize ?? "…")
+                    StatTile(
+                        title: "Its own data",
+                        value: related == nil ? "…" : certain.formattedSize,
+                        detail: "Certain matches only"
+                    )
+                }
+                compatibility
+                if let related {
+                    section("Certainly this app's", related.filter { $0.evidence == .certain })
+                    section("Probably this app's", related.filter { $0.evidence == .likely })
+                    section("Shared with other apps", related.filter { $0.evidence == .shared })
+                    if related.isEmpty { Text("It keeps nothing in the usual places.").foregroundStyle(.secondary) }
+                } else {
+                    HStack {
+                        ProgressView().controlSize(.small); Text("Looking for its files…").foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .task { await model.loadRelated(app) }
+    }
+
+    @ViewBuilder private var compatibility: some View {
+        let parts = model.intelParts(of: app)
+        if app.architectures.isIntelOnly {
+            Label(
+                "Made for Intel only. It won't open on macOS 28 without an update from its developer.",
+                systemImage: "cpu"
+            ).foregroundStyle(.orange)
+        } else if !parts.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label(
+                    "Runs natively, but \(parts.count.counted("part")) inside can only run on Intel. "
+                        + "Something in it may stop working on macOS 28.",
+                    systemImage: "cpu"
+                )
+                .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                ForEach(parts.prefix(5)) {
+                    PathText(path: String($0.path.dropFirst(app.path.count + 1))).font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if parts.count > 5 { Text("and \(parts.count - 5) more").font(.callout).foregroundStyle(.secondary) }
+            }
+        } else if app.architectures.contains(.appleSilicon) {
+            Label(
+                model.intel == nil ? "Runs natively. Still checking its parts…" : "Runs natively, with all its parts.",
+                systemImage: "checkmark.circle"
+            ).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ items: [RelatedItem]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title).font(.headline)
+                ForEach(items) { item in
+                    HStack(spacing: 10) {
+                        IconView(image: PathIcon.image(item.path), size: 18)
+                        PathText(path: item.path)
+                        Spacer(minLength: 8)
+                        Text(item.size.formattedSize).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    .font(.callout).help(item.reason).contextMenu { PathMenu(path: item.path) }
+                }
+            }
+        }
+    }
+}

@@ -26,14 +26,16 @@ public struct InstalledApp: Codable, Sendable, Hashable, Identifiable {
     }
 
     public init?(path: String) {
-        guard let info = NSDictionary(contentsOfFile: path + "/Contents/Info.plist") as? [String: Any] else { return nil }
+        guard let info = NSDictionary(contentsOfFile: path + "/Contents/Info.plist") as? [String: Any]
+        else { return nil }
         self.path = path
         name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         bundleID = info["CFBundleIdentifier"] as? String
         version = info["CFBundleShortVersionString"] as? String ?? info["CFBundleVersion"] as? String ?? ""
         let program = info["CFBundleExecutable"] as? String ?? name
         architectures = MachO.architectures(of: path + "/Contents/MacOS/" + program) ?? []
-        changed = (try? FileManager.default.attributesOfItem(atPath: path + "/Contents/Info.plist"))?[.modificationDate] as? Date
+        changed = (try? FileManager.default
+            .attributesOfItem(atPath: path + "/Contents/Info.plist"))?[.modificationDate] as? Date
     }
 }
 
@@ -118,7 +120,8 @@ public enum AppInventory {
         var result: [RelatedItem] = []
         let id = app.bundleID?.lowercased(), name = app.name.lowercased()
         let folders = [
-            "Application Support", "Application Scripts", "Caches", "Containers", "Preferences", "HTTPStorages", "WebKit",
+            "Application Support", "Application Scripts", "Caches", "Containers", "Preferences", "HTTPStorages",
+            "WebKit",
             "Saved Application State", "Logs", "LaunchAgents", "Cookies",
         ].map { home + "/Library/" + $0 } + [
             "/Library/Application Support", "/Library/Caches", "/Library/Preferences", "/Library/Logs",
@@ -137,7 +140,9 @@ public enum AppInventory {
                     result.append(RelatedItem(
                         path: folder + "/" + item, evidence: .certain, reason: "Named after the app's ID", size: 0
                     ))
-                } else if stem == name, name.count > 2, ["Application Support", "Caches", "Logs"].contains((folder as NSString).lastPathComponent) {
+                } else if stem == name, name.count > 2,
+                          ["Application Support", "Caches", "Logs"].contains((folder as NSString).lastPathComponent)
+                {
                     result.append(RelatedItem(
                         path: folder + "/" + item, evidence: .likely,
                         reason: isMine ? "Has the app's name" : "Has the app's name, for all users", size: 0
@@ -180,9 +185,15 @@ public enum AppInventory {
                 result.append((library + "/" + folder, .plugin))
             }
         }
-        for folder in ["/usr/local/bin", "/opt/homebrew/bin", home + "/bin", home + "/.local/bin", home + "/.cargo/bin", home + "/go/bin",
-                       "/Library/PrivilegedHelperTools"]
-        {
+        for folder in [
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            home + "/bin",
+            home + "/.local/bin",
+            home + "/.cargo/bin",
+            home + "/go/bin",
+            "/Library/PrivilegedHelperTools",
+        ] {
             result.append((folder, .tool))
         }
         return result
@@ -197,7 +208,10 @@ public enum AppInventory {
             if app.architectures.isIntelOnly {
                 result.append(IntelItem(path: app.path, kind: .app))
             } else if Signature.of(app.path) != .apple {
-                result += programs(in: app.path, isCancelled: isCancelled).map { IntelItem(path: $0, kind: .part(of: app.path)) }
+                result += programs(in: app.path, isCancelled: isCancelled).map { IntelItem(
+                    path: $0,
+                    kind: .part(of: app.path)
+                ) }
             }
         }
         var seen: Set<String> = []
@@ -232,8 +246,10 @@ public enum AppInventory {
                 if looked & 255 == 0, isCancelled() { return }
                 guard Int32(entry.pointee.fts_info) == FTS_F, let info = entry.pointee.fts_statp else { continue }
                 let path = String(cString: entry.pointee.fts_path)
-                guard info.pointee.st_mode & 0o111 != 0 || libraries.contains((path as NSString).pathExtension) else { continue }
-                guard !isSpare(path.dropFirst(folder.count).lowercased()), MachO.architectures(of: path)?.isIntelOnly == true else { continue }
+                guard info.pointee.st_mode & 0o111 != 0 || libraries.contains((path as NSString).pathExtension)
+                else { continue }
+                guard !isSpare(path.dropFirst(folder.count).lowercased()),
+                      MachO.architectures(of: path)?.isIntelOnly == true else { continue }
                 result.append(path)
             }
         }

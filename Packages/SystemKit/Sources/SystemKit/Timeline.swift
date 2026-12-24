@@ -94,7 +94,8 @@ public struct Inventory: Codable, Sendable, Equatable {
         let after = Dictionary(new.map { ($0.id, $0) }) { first, _ in first }
         func event(_ item: Item, _ change: SystemEvent.Change, _ detail: String) -> SystemEvent {
             SystemEvent(
-                date: to, noticedAfter: from, kind: kind, change: change, title: item.name, detail: detail, path: item.path
+                date: to, noticedAfter: from, kind: kind, change: change, title: item.name, detail: detail,
+                path: item.path
             )
         }
         return new.compactMap { item in
@@ -161,11 +162,13 @@ public enum Timeline {
         let installed = events.filter { $0.kind == .app }
         for (old, new) in zip(inventories, inventories.dropFirst()) {
             events += new.events(since: old).filter { event in
-                if event.kind == .startupItem, event.change == .appeared, let path = event.path, files.contains(path) { return false }
+                if event.kind == .startupItem, event.change == .appeared, let path = event.path,
+                   files.contains(path) { return false }
                 // The App Store and installers already told us, with the exact time.
                 return !installed.contains { known in
                     known.title == event.title && event.change != .removed
-                        && known.date <= event.date && known.date >= (event.noticedAfter ?? event.date).addingTimeInterval(-60)
+                        && known.date <= event.date && known.date >= (event.noticedAfter ?? event.date)
+                        .addingTimeInterval(-60)
                 }
             }
         }
@@ -217,7 +220,8 @@ public enum Timeline {
                     else { continue }
                     events.append(SystemEvent(
                         date: Date(timeIntervalSince1970: time), kind: .tool, change: .installed, title: tool,
-                        detail: "\(version) · Homebrew", isRoutine: receipt["installed_on_request"] as? Bool == false, path: folder
+                        detail: "\(version) · Homebrew", isRoutine: receipt["installed_on_request"] as? Bool == false,
+                        path: folder
                     ))
                 }
             }
@@ -228,11 +232,12 @@ public enum Timeline {
     /// Files that change how the Mac finds other computers.
     public static func settings(files: [String] = ["/etc/hosts"]) -> [SystemEvent] {
         files.compactMap { file in
-            guard let date = (try? FileManager.default.attributesOfItem(atPath: (file as NSString).resolvingSymlinksInPath))?[
+            guard let date = (try? FileManager.default
+                .attributesOfItem(atPath: (file as NSString).resolvingSymlinksInPath))?[
                 .modificationDate
             ] as? Date else { return nil }
             return SystemEvent(
-                date: date, kind: .settings, change: .updated, title: file, detail: "Last changed", path: file
+                date: date, kind: .settings, change: .updated, title: file, path: file
             )
         }
     }

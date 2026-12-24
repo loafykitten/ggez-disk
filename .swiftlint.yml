@@ -1,4 +1,4 @@
-excluded: [.build, Packages/DiskKit/.build]
+excluded: [.build, Packages/DiskKit/.build, Packages/SystemKit/.build]
 disabled_rules: [identifier_name, trailing_comma, opening_brace, large_tuple, todo, nesting, optional_data_string_conversion, multiple_closures_with_trailing_closure]
 line_length: {warning: 140, error: 200}
 file_length: {warning: 700, error: 1000}

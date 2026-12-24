@@ -2,6 +2,6 @@
 --maxwidth 120
 --wraparguments before-first
 --wrapcollections before-first
---exclude .build,Packages/DiskKit/.build
+--exclude .build,Packages/DiskKit/.build,Packages/SystemKit/.build
 --disable swiftTestingTestCaseNames
 --trailing-commas collections-only

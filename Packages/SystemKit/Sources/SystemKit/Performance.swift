@@ -72,7 +72,10 @@ public struct LoadMeter: Sendable {
         current.reserveCapacity(usage.items.count)
         let processes = Dictionary(usage.processes.map { ($0.pid, $0) }) { first, _ in first }
         var apps: [String: AppLoad] = [:]
-        let seconds = measured.map { max(0.001, Double((now - $0).components.seconds) + Double((now - $0).components.attoseconds) / 1e18) }
+        let seconds = measured.map { max(
+            0.001,
+            Double((now - $0).components.seconds) + Double((now - $0).components.attoseconds) / 1e18
+        ) }
         for item in usage.items {
             guard let process = processes[item.pid] else { continue }
             let key = Key(pid: item.pid, started: process.started)
@@ -145,7 +148,8 @@ public struct LoadMeter: Sendable {
         size = MemoryLayout<Int32>.size
         sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0)
         return SystemLoad(
-            cpu: cpu, memoryUsed: pages * Int64(getpagesize()), memoryTotal: Int64(ProcessInfo.processInfo.physicalMemory),
+            cpu: cpu, memoryUsed: pages * Int64(getpagesize()),
+            memoryTotal: Int64(ProcessInfo.processInfo.physicalMemory),
             swapUsed: Int64(swap.xsu_used), pressure: level >= 4 ? .critical : level >= 2 ? .high : .normal
         )
     }

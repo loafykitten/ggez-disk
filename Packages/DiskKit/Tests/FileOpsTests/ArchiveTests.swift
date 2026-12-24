@@ -5,9 +5,15 @@ import Testing
 
 struct ArchiveTests {
     private final class Setup {
-        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: "ggez-archive-\(UUID())")
-        var data: String { base.path + "/data" }
-        var checker: ArchiveChecker { ArchiveChecker(folder: base.appending(path: "saved")) }
+        let base = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: "ggez-archive-\(UUID())")
+        var data: String {
+            base.path + "/data"
+        }
+
+        var checker: ArchiveChecker {
+            ArchiveChecker(folder: base.appending(path: "saved"))
+        }
 
         init() throws {
             for (name, text) in ["a.txt": "one", "sub/b.txt": "two", "sub/c.txt": "three", "sub/.DS_Store": "x"] {
@@ -17,7 +23,10 @@ struct ArchiveTests {
 
         func write(_ name: String, _ text: String) throws {
             let url = URL(filePath: data + "/" + name)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
             try Data(text.utf8).write(to: url)
         }
 
@@ -35,7 +44,8 @@ struct ArchiveTests {
         let saved = try #require(setup.checker.archives().first)
         #expect(saved.wasIntact == true)
         #expect(saved.checked != nil)
-        let mode = try FileManager.default.attributesOfItem(atPath: setup.base.path + "/saved")[.posixPermissions] as? Int
+        let mode = try FileManager.default
+            .attributesOfItem(atPath: setup.base.path + "/saved")[.posixPermissions] as? Int
         #expect(mode == 0o700)
         setup.checker.forget(saved)
         #expect(setup.checker.archives().isEmpty)
@@ -51,13 +61,22 @@ struct ArchiveTests {
         try setup.write("a.txt", "0ne")
         var times = [timeval(tv_sec: 0, tv_usec: 0), timeval()]
         _ = times.withUnsafeMutableBufferPointer { _ in
-            [info.st_atimespec, info.st_mtimespec].withUnsafeBufferPointer { utimensat(AT_FDCWD, setup.data + "/a.txt", $0.baseAddress, 0) }
+            [info.st_atimespec, info.st_mtimespec].withUnsafeBufferPointer { utimensat(
+                AT_FDCWD,
+                setup.data + "/a.txt",
+                $0.baseAddress,
+                0
+            ) }
         }
         try setup.write("sub/b.txt", "twO")
         try FileManager.default.removeItem(atPath: setup.data + "/sub/c.txt")
         try setup.write("new.txt", "new")
         let report = try setup.checker.check(archive, at: setup.data)
-        #expect(Set(report.problems.map { "\($0.path) \($0.kind)" }) == ["a.txt damaged", "sub/b.txt edited", "sub/c.txt missing"])
+        #expect(Set(report.problems.map { "\($0.path) \($0.kind)" }) == [
+            "a.txt damaged",
+            "sub/b.txt edited",
+            "sub/c.txt missing",
+        ])
         #expect(report.added == 1)
         #expect(!report.isIntact)
         #expect(setup.checker.archives().first?.wasIntact == false)

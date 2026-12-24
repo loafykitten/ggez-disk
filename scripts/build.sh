@@ -20,11 +20,26 @@ if rg -n "$PATTERN" App Packages/DiskKit/Sources/DiskKit Packages/DiskKit/Source
   echo "error: file-changing calls are only allowed in Sources/FileOps" >&2
   exit 1
 fi
+if rg -n "$PATTERN" Helper Packages/SystemKit/Sources; then
+  echo "error: SystemKit and the helper may not change files" >&2
+  exit 1
+fi
+# Only SystemActions and the helper may change the system.
+SYSTEM='kill\([^)]*, SIG|\.terminate\(\)|"(bootout|bootstrap|deletelocalsnapshots)"|\["eject"|NSAppleScript|administrator privileges'
+if rg -n "$SYSTEM" App Packages/SystemKit/Sources/{SystemKit,HelperKit} Packages/DiskKit/Sources; then
+  echo "error: quitting, ejecting and switching belong in SystemActions or HelperServer" >&2
+  exit 1
+fi
+if rg -n 'URLSession|NWConnection|URLRequest|import Network' App Helper Packages/*/Sources; then
+  echo "error: this app makes no network requests" >&2
+  exit 1
+fi
 
 if ((TEST)); then
   swiftformat --lint --quiet .
   swiftlint lint --quiet --strict
   swift test --package-path Packages/DiskKit
+  swift test --package-path Packages/SystemKit
 fi
 
 xcodebuild -project GGEZSystem.xcodeproj -scheme "GGEZ System" -configuration "$CONFIG" \
@@ -36,6 +51,12 @@ if ((INSTALL)); then
   mkdir -p "$HOME/Applications"
   # Swapped in whole, so a copy that's open right now keeps working until it's quit.
   target="$HOME/Applications/GGEZ System.app"
+  # The name before version 2. Two copies with one ID would confuse macOS's permissions.
+  older="$HOME/Applications/GGEZ Disk.app"
+  if [[ -e "$older" ]]; then
+    mkdir -p .build/previous
+    mv "$older" ".build/previous/GGEZ Disk $(date +%s).app"
+  fi
   staging=$(mktemp -d "$HOME/Applications/.ggez-install.XXXXXX")
   ditto "$APP" "$staging/GGEZ System.app"
   codesign --verify --strict "$staging/GGEZ System.app"

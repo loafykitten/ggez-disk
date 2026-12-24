@@ -1,0 +1,162 @@
+import Foundation
+import HelperKit
+import ProcessKit
+import SystemKit
+
+/// Where the tools get their answers. There's a real one, and one with made-up data for tests and
+/// screenshots.
+nonisolated protocol SystemSource: Sendable {
+    func openFiles(on mount: String) async -> Inspection<OpenFile>
+    func deletedFiles() async -> Inspection<OpenFile>
+    func listeners() async -> Inspection<ListeningPort>
+    func details(of process: RunningProcess) async -> ProcessDetails
+    func sleepBlockers() async -> [SleepBlocker]
+    func processes(_ pids: [Int32]) async -> [RunningProcess]
+    func usage() async -> Inspection<ProcessUsage>
+    func power() async -> PowerSample?
+    func startupItems() async -> [StartupItem]
+    /// Nil without the helper.
+    func backgroundItems() async -> [BackgroundItem]?
+    func timeline() async -> [SystemEvent]
+    func crashes() async -> [ProblemReport]
+    func drives() async -> [PhysicalDrive]
+    func backup() async -> BackupState
+    func snapshots() async -> [LocalSnapshot]
+    func permissions() async -> Result<[PermissionGrant], Permissions.Problem>
+    func apps() async -> [InstalledApp]
+    func related(to app: InstalledApp) async -> [RelatedItem]
+    func size(of path: String) async -> Int64
+    func intelItems(in apps: [InstalledApp]) async -> [IntelItem]
+}
+
+nonisolated struct ProcessDetails: Hashable {
+    var arguments: [String] = []
+    var folder: String?
+    /// Who started it, closest first.
+    var ancestors: [String] = []
+}
+
+nonisolated struct LiveSource: SystemSource {
+    let helper: HelperLink
+    let storage: URL
+
+    /// The helper sees every process. Without it, or if it fails, the app looks itself.
+    private func ask<Item: Codable & Sendable>(
+        _ job: HelperJob, or local: @escaping @Sendable () -> Inspection<Item>
+    ) async -> Inspection<Item> {
+        if let answer: Inspection<Item> = try? await helper.client?.run(job) { return answer }
+        return await inBackground { _ in local() }
+    }
+
+    func openFiles(on mount: String) async -> Inspection<OpenFile> {
+        await ask(.openFiles(mount: mount)) { OpenFiles.on(mount) }
+    }
+
+    func deletedFiles() async -> Inspection<OpenFile> {
+        await ask(.deletedFiles) { OpenFiles.deleted() }
+    }
+
+    func listeners() async -> Inspection<ListeningPort> {
+        await ask(.listeners) { Ports.listening() }
+    }
+
+    func usage() async -> Inspection<ProcessUsage> {
+        await ask(.usage) { Usage.all() }
+    }
+
+    func details(of process: RunningProcess) async -> ProcessDetails {
+        await inBackground { _ in
+            // Command lines can hold passwords, so only the user's own are read, and only shown here.
+            var details = ProcessDetails(
+                arguments: process.isMine ? ProcessList.arguments(of: process.pid) : [],
+                folder: OpenFiles.workingFolder(of: process.pid)
+            )
+            var parent = process.parent
+            while parent > 1, details.ancestors.count < 8, let next = ProcessList.process(parent) {
+                details.ancestors.append(next.displayName)
+                parent = next.parent
+            }
+            return details
+        }
+    }
+
+    func sleepBlockers() async -> [SleepBlocker] {
+        await inBackground { _ in SleepBlocker.current() }
+    }
+
+    func processes(_ pids: [Int32]) async -> [RunningProcess] {
+        await inBackground { _ in Set(pids).compactMap(ProcessList.process) }
+    }
+
+    func power() async -> PowerSample? {
+        guard let data: Data = try? await helper.client?.run(.power) else { return nil }
+        return PowerSample(data)
+    }
+
+    func startupItems() async -> [StartupItem] {
+        await StartupItems.current()
+    }
+
+    func backgroundItems() async -> [BackgroundItem]? {
+        guard let data: Data = try? await helper.client?.run(.backgroundItems) else { return nil }
+        return BackgroundItem.parse(String(decoding: data, as: UTF8.self))
+    }
+
+    func timeline() async -> [SystemEvent] {
+        let startup = await StartupItems.current()
+        let store = InventoryStore(file: storage.appending(path: "Inventory.json"))
+        return await inBackground { _ in
+            let inventories = store.add(Inventory(apps: AppInventory.apps(), startupItems: startup))
+            return Timeline.events(
+                inventories: inventories, startupItems: startup, installHistory: Timeline.installHistoryData(),
+                homebrew: Timeline.homebrew(), settings: Timeline.settings()
+            )
+        }
+    }
+
+    func crashes() async -> [ProblemReport] {
+        await inBackground { _ in CrashReports.all() }
+    }
+
+    func drives() async -> [PhysicalDrive] {
+        await DriveHealth.drives()
+    }
+
+    func backup() async -> BackupState {
+        await DriveHealth.backup()
+    }
+
+    func snapshots() async -> [LocalSnapshot] {
+        await DriveHealth.snapshots()
+    }
+
+    func permissions() async -> Result<[PermissionGrant], Permissions.Problem> {
+        await inBackground { _ in
+            do throws(Permissions.Problem) { return try .success(Permissions.current()) } catch {
+                return .failure(error)
+            }
+        }
+    }
+
+    func apps() async -> [InstalledApp] {
+        await inBackground { _ in AppInventory.apps() }
+    }
+
+    func related(to app: InstalledApp) async -> [RelatedItem] {
+        await inBackground { flag in
+            AppInventory.related(to: app).map { item in
+                var item = item
+                item.size = FolderSize.measure(item.path) { flag.isSet }.allocated
+                return item
+            }.sorted { $0.size > $1.size }
+        }
+    }
+
+    func size(of path: String) async -> Int64 {
+        await inBackground(priority: .utility) { flag in FolderSize.measure(path) { flag.isSet }.allocated }
+    }
+
+    func intelItems(in apps: [InstalledApp]) async -> [IntelItem] {
+        await inBackground(priority: .utility) { flag in AppInventory.intelItems(apps: apps) { flag.isSet } }
+    }
+}

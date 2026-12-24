@@ -19,7 +19,10 @@ public final class HelperClient: Sendable {
         connection.invalidate()
     }
 
-    public func run<Answer: Decodable & Sendable>(_ job: HelperJob, as _: Answer.Type = Answer.self) async throws -> Answer {
+    public func run<Answer: Decodable & Sendable>(
+        _ job: HelperJob,
+        as _: Answer.Type = Answer.self
+    ) async throws -> Answer {
         let message = try JSONEncoder().encode(job)
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             let once = Once(continuation)

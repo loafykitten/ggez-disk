@@ -100,8 +100,12 @@ public enum ProcessList {
         let count = bytes.withUnsafeBytes { Int($0.loadUnaligned(as: Int32.self)) }
         guard count > 0, count < 100_000 else { return [] }
         var index = 4
-        while index < bytes.count, bytes[index] != 0 { index += 1 }
-        while index < bytes.count, bytes[index] == 0 { index += 1 }
+        while index < bytes.count, bytes[index] != 0 {
+            index += 1
+        }
+        while index < bytes.count, bytes[index] == 0 {
+            index += 1
+        }
         var result: [String] = []
         while result.count < count, index < bytes.count {
             let end = bytes[index...].firstIndex(of: 0) ?? bytes.count
@@ -118,7 +122,7 @@ public enum ProcessList {
         return proc_pidinfo(pid, flavor, 0, &value, size) == size
     }
 
-    static func text<T: BitwiseCopyable>(_ tuple: T) -> String {
+    static func text(_ tuple: some BitwiseCopyable) -> String {
         withUnsafeBytes(of: tuple) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 }

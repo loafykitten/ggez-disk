@@ -13,13 +13,16 @@ struct ContentView: View {
                 let session = model.session(for: target)
                 TargetView(session: session).id(target)
                     .modifier(SearchField(session: session))
+            } else if case let .tool(tool) = model.destination {
+                ToolView(tool: tool).id(tool)
             } else {
-                ContentUnavailableView("Choose a drive", systemImage: "internaldrive")
+                ContentUnavailableView("Choose a drive or a tool", systemImage: "internaldrive")
             }
         }
         .toolbar { toolbar }
         .modifier(BasketSheets())
         .sheet(isPresented: $model.showsAccessGuide) { AccessGuide() }
+        .sheet(isPresented: Bindable(model.system.helper).isSheetShown) { HelperSheet(helper: model.system.helper) }
         .frame(minWidth: 900, minHeight: 600)
         .background(WindowPlacer())
         .preferredColorScheme(forcedScheme)
@@ -37,11 +40,13 @@ struct ContentView: View {
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         let session = model.currentSession
         let isReady = session?.tree != nil && session?.isScanning == false
-        ToolbarItemGroup(placement: .navigation) {
-            Button("Back", systemImage: "chevron.left") { session?.goBack() }
-                .disabled(session?.isBrowsing != true || session?.backStack.isEmpty != false)
-            Button("Forward", systemImage: "chevron.right") { session?.goForward() }
-                .disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
+        if session != nil {
+            ToolbarItemGroup(placement: .navigation) {
+                Button("Back", systemImage: "chevron.left") { session?.goBack() }
+                    .disabled(session?.isBrowsing != true || session?.backStack.isEmpty != false)
+                Button("Forward", systemImage: "chevron.right") { session?.goForward() }
+                    .disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
+            }
         }
         if let session, isReady {
             ToolbarItem(placement: .principal) {
@@ -126,7 +131,8 @@ struct AccessGuide: View {
                 .font(.system(size: 46)).foregroundStyle(.tint).padding(.top, 8)
             Text("Let GGEZ System see the whole drive").font(.title2.weight(.semibold))
             Text("macOS hides some folders, like Mail and app data, from every app until you allow it. "
-                + "Without Full Disk Access, those folders are skipped and totals come up short.")
+                +
+                "Without Full Disk Access, those folders are skipped, totals come up short, and some tools can't answer.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 8) {
                 Label("Click Open Settings", systemImage: "1.circle")

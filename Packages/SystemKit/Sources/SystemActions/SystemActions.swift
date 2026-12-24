@@ -48,7 +48,8 @@ public struct SystemActions: Sendable {
     /// Whether the user may end it, and it wouldn't log them out.
     public static func canQuit(_ process: RunningProcess) -> Bool {
         process.isMine && process.started != nil && process.pid > 1 && process.pid != getpid()
-            && !process.path.hasPrefix("/System/") && !process.path.hasPrefix("/usr/libexec/") && !process.path.hasPrefix("/usr/sbin/")
+            && !process.path.hasPrefix("/System/") && !process.path.hasPrefix("/usr/libexec/") && !process.path
+            .hasPrefix("/usr/sbin/")
     }
 
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.
@@ -57,11 +58,14 @@ public struct SystemActions: Sendable {
         try requireLive()
         guard Self.canQuit(process) else { throw ActionError("macOS needs this one, or it belongs to someone else.") }
         // Process IDs are used again. This must still be the one the user picked.
-        guard let now = ProcessList.process(process.pid), now.started == process.started, now.user == process.user else {
+        guard let now = ProcessList.process(process.pid), now.started == process.started,
+              now.user == process.user
+        else {
             throw ActionError("“\(process.displayName)” already quit.")
         }
         if let app = NSRunningApplication(processIdentifier: process.pid), app.activationPolicy == .regular {
-            guard app.terminate() else { throw ActionError("“\(process.displayName)” didn't accept being asked to quit.") }
+            guard app.terminate()
+            else { throw ActionError("“\(process.displayName)” didn't accept being asked to quit.") }
             return
         }
         guard kill(process.pid, SIGTERM) == 0 else {
@@ -90,7 +94,8 @@ public struct SystemActions: Sendable {
         }
         let name = (String(match.2) as NSString).lastPathComponent
         // The kernel refuses for others, and then says nothing about who.
-        guard let pid = Int32(match.1), pid > 0 else { return ActionError("macOS says it's still in use, but not by what.") }
+        guard let pid = Int32(match.1),
+              pid > 0 else { return ActionError("macOS says it's still in use, but not by what.") }
         return ActionError("macOS says “\(name)” is still using it.", blocker: pid)
     }
 

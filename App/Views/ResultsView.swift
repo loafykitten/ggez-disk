@@ -260,7 +260,15 @@ struct ItemRow: View {
     @ViewBuilder private var badges: some View {
         let flags = tree.flags(node)
         if tree.kind(node) == .synthetic {
-            info("info.circle", SyntheticInfo.text(for: tree.rawName(node), session: session))
+            if tree.rawName(node) == VolumeScan.unaccountedName {
+                Button { showsInfo = true } label: {
+                    Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).help("What this can be")
+                .popover(isPresented: $showsInfo) { HiddenSpaceView(session: session) }
+            } else {
+                info("info.circle", SyntheticInfo.text(for: tree.rawName(node), session: session))
+            }
         } else if flags.contains(.mountPoint) {
             info("externaldrive", "Another drive appears here. Scan it separately to see what's on it.")
         } else if flags.contains(.sharedCopy) {

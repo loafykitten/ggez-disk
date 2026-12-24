@@ -81,8 +81,12 @@ public enum HelperInstaller {
         guard let team = CodeIdentity.team(),
               let requirement = CodeIdentity.requirement(identifier: Helper.label, team: team)
         else { throw ActionError("The helper needs an app that's signed with your developer certificate.") }
-        guard FileManager.default.fileExists(atPath: bundled) else { throw ActionError("The helper is missing from the app.") }
-        try run(installScript(source: bundled, requirement: requirement), prompt: "GGEZ System wants to set up its helper.")
+        guard FileManager.default.fileExists(atPath: bundled)
+        else { throw ActionError("The helper is missing from the app.") }
+        try run(
+            installScript(source: bundled, requirement: requirement),
+            prompt: "GGEZ System wants to set up its helper."
+        )
     }
 
     @MainActor

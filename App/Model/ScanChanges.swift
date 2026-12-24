@@ -31,6 +31,8 @@ final class ScanChanges {
     private(set) var baselines: [ScanHistory.Record] = []
     /// False until the history has been looked at, so nothing is claimed too early.
     private(set) var isReady = false
+    /// What all the saved scans together say. Worked out when someone asks.
+    private(set) var growth: GrowthHistory?
     private(set) var couldNotSave = false
     /// The drive has nothing to recognise it by, so its scans can't be told from another drive's.
     private(set) var isUnrecognizable = false
@@ -76,6 +78,7 @@ final class ScanChanges {
     func reset() {
         latest += 1
         result = nil
+        growth = nil
         baselines = []
         isReady = false
         couldNotSave = false
@@ -101,6 +104,19 @@ final class ScanChanges {
         guard current?.id == snapshot.scan else { return }
         self.snapshot = snapshot
         update(savesScan: true)
+    }
+
+    func loadGrowth() async {
+        guard let current else { return }
+        // The scan on screen is saved first, so it takes part.
+        await task?.value
+        let history = history
+        let made = await inBackground { flag in
+            GrowthHistory(history.records(for: current.place).filter { $0.date <= current.date }.compactMap { record in
+                flag.isSet ? nil : history.summary(record).map { (record.date, $0) }
+            })
+        }
+        if !Task.isCancelled, self.current?.id == current.id { growth = made }
     }
 
     func compare(with record: ScanHistory.Record) {

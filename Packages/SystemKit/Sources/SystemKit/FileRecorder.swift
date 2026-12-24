@@ -129,7 +129,9 @@ public struct RecordingResult: Sendable, Hashable {
             }
             return best?.name
         }
-        for index in result.newFiles.indices { result.newFiles[index].writer = writer(of: result.newFiles[index].path) }
+        for index in result.newFiles.indices {
+            result.newFiles[index].writer = writer(of: result.newFiles[index].path)
+        }
         for index in result.changedFiles.indices {
             result.changedFiles[index].writer = writer(of: result.changedFiles[index].path)
         }
@@ -179,7 +181,7 @@ public struct RecordingResult: Sendable, Hashable {
         for file in newFiles {
             var node = root
             let parts = file.path.split(separator: "/")
-            // Files with no size still count, or they'd vanish from the list of writers.
+            /// Files with no size still count, or they'd vanish from the list of writers.
             func add(to node: Node) {
                 node.size += file.size
                 node.files += 1
@@ -209,7 +211,8 @@ public struct RecordingResult: Sendable, Hashable {
         var open = [descend("", root)], closed: [(String, Node, Int64, Int)] = []
         while let index = open.indices.max(by: { open[$0].1.size < open[$1].1.size }) {
             let (path, node) = open.remove(at: index)
-            let isPackage = [".app", ".framework", ".bundle", ".git", "/node_modules", ".xcodeproj"].contains { path.hasSuffix($0) }
+            let isPackage = [".app", ".framework", ".bundle", ".git", "/node_modules", ".xcodeproj"]
+                .contains { path.hasSuffix($0) }
             let depth = path.split(separator: "/").count
             // Opening it up mustn't make the list too long. Close to the top, a folder is never an answer.
             let wouldBe = open.count + closed.count + node.children.count + (node.ownFiles > 0 ? 1 : 0)
@@ -218,7 +221,9 @@ public struct RecordingResult: Sendable, Hashable {
                 continue
             }
             if node.ownFiles > 0 { closed.append((path, node, node.ownSize, node.ownFiles)) }
-            for (name, child) in node.children { open.append(descend(path + "/" + name, child)) }
+            for (name, child) in node.children {
+                open.append(descend(path + "/" + name, child))
+            }
         }
         return closed.map { path, node, size, files in
             Place(
@@ -252,7 +257,8 @@ public final class FileRecorder: Sendable {
         self.root = root
         var context = FSEventStreamContext()
         context.info = Unmanaged.passUnretained(self).toOpaque()
-        let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer
+        let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes |
+            kFSEventStreamCreateFlagNoDefer
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let recorder = Unmanaged<FileRecorder>.fromOpaque(info).takeUnretainedValue()
@@ -318,7 +324,8 @@ public final class FileRecorder: Sendable {
         var new: [RecordingResult.File] = [], changed: [RecordingResult.File] = [], gone = 0
         var seen: Set<UInt64> = []
         for (raw, flags) in notes.paths {
-            let path = raw.hasPrefix("/System/Volumes/Data/") ? String(raw.dropFirst("/System/Volumes/Data".count)) : raw
+            let path = raw
+                .hasPrefix("/System/Volumes/Data/") ? String(raw.dropFirst("/System/Volumes/Data".count)) : raw
             if ignored.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { continue }
             var info = stat()
             guard lstat(path, &info) == 0 else {
@@ -332,12 +339,15 @@ public final class FileRecorder: Sendable {
             let file = RecordingResult.File(path: path, size: Int64(info.st_blocks) * 512)
             let born = Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9
             let written = UInt32(
-                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRenamed
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemCreated |
+                    kFSEventStreamEventFlagItemRenamed
                     | kFSEventStreamEventFlagItemCloned
             )
             if born >= started.timeIntervalSince1970 - 1 {
                 new.append(file)
-            } else if flags & UInt32(kFSEventStreamEventFlagItemRenamed) != 0, flags & UInt32(kFSEventStreamEventFlagItemModified) == 0 {
+            } else if flags & UInt32(kFSEventStreamEventFlagItemRenamed) != 0,
+                      flags & UInt32(kFSEventStreamEventFlagItemModified) == 0
+            {
                 // Unpacked files keep the dates they were packed with, so arriving here is what counts.
                 new.append(file)
             } else if flags & written != 0 {

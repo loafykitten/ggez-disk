@@ -145,7 +145,8 @@ public enum CrashReports {
             guard let index = frame["imageIndex"] as? Int, images.indices.contains(index) else { return nil }
             return images[index]["name"] as? String
         }
-        return names.first { !$0.hasPrefix("libsystem_") && !$0.hasPrefix("libc++") && $0 != "libobjc.A.dylib" && $0 != "dyld" }
+        return names
+            .first { !$0.hasPrefix("libsystem_") && !$0.hasPrefix("libc++") && $0 != "libobjc.A.dylib" && $0 != "dyld" }
             ?? names.first
     }
 
@@ -157,7 +158,8 @@ public enum CrashReports {
         for line in String(decoding: data.prefix(1 << 16), as: UTF8.self).split(separator: "\n").prefix(80) {
             guard let colon = line.firstIndex(of: ":"), !line.hasPrefix(" ") else { continue }
             let key = String(line[..<colon])
-            if fields[key] == nil { fields[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces) }
+            if fields[key] ==
+                nil { fields[key] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces) }
         }
         guard let command = fields["Command"], let event = fields["Event"],
               let date = fields["Date/Time"].flatMap(date)

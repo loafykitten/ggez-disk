@@ -26,8 +26,18 @@ struct TimelineTests {
     @Test func `the same change isn't told twice`() throws {
         let history = try PropertyListSerialization.data(fromPropertyList: [
             ["date": day(2), "displayName": "A", "displayVersion": "2", "processName": "appstoreagent"],
-            ["date": day(2), "displayName": "XProtectPlistConfigData", "contentType": "config-data", "processName": "softwareupdated"],
-            ["date": day(1), "displayName": "macOS 27.3.1", "displayVersion": "27.3.1", "processName": "softwareupdated"],
+            [
+                "date": day(2),
+                "displayName": "XProtectPlistConfigData",
+                "contentType": "config-data",
+                "processName": "softwareupdated",
+            ],
+            [
+                "date": day(1),
+                "displayName": "macOS 27.3.1",
+                "displayVersion": "27.3.1",
+                "processName": "softwareupdated",
+            ],
         ], format: .xml, options: 0)
         let events = Timeline.events(inventories: [
             Inventory(date: day(1), apps: [item("A", "1")], startupItems: []),
@@ -50,13 +60,17 @@ struct TimelineTests {
         #expect(all.count == 2)
         #expect(all[0].confirmed == day(2))
         #expect(store.load() == all)
-        let mode = try FileManager.default.attributesOfItem(atPath: folder.path + "/deep/list.json")[.posixPermissions] as? Int
+        let mode = try FileManager.default
+            .attributesOfItem(atPath: folder.path + "/deep/list.json")[.posixPermissions] as? Int
         #expect(mode == 0o600)
     }
 
     @Test func `reads Homebrew receipts`() throws {
         let folder = try TemporaryFolder()
-        try folder.write("Cellar/tool/1.2/INSTALL_RECEIPT.json", Data(#"{"time":100,"installed_on_request":false}"#.utf8))
+        try folder.write(
+            "Cellar/tool/1.2/INSTALL_RECEIPT.json",
+            Data(#"{"time":100,"installed_on_request":false}"#.utf8)
+        )
         try folder.write("Cellar/bad/1/INSTALL_RECEIPT.json", Data("{".utf8))
         let events = Timeline.homebrew(prefixes: [folder.path])
         #expect(events.map(\.title) == ["tool"])
@@ -70,11 +84,19 @@ struct LoadMeterTests {
             let app = "/Applications/A.app/Contents/"
             return Inspection(
                 items: cpu.enumerated().map {
-                    ProcessUsage(pid: Int32($0.offset + 1), cpu: $0.element, memory: 100, bytesWritten: $0.element, energy: $0.element)
+                    ProcessUsage(
+                        pid: Int32($0.offset + 1),
+                        cpu: $0.element,
+                        memory: 100,
+                        bytesWritten: $0.element,
+                        energy: $0.element
+                    )
                 },
                 processes: cpu.indices.map {
                     RunningProcess(
-                        pid: Int32($0 + 1), parent: 1, user: 501, name: "p\($0)", path: $0 < 2 ? app + "p\($0)" : "/bin/p\($0)", started: 1
+                        pid: Int32($0 + 1), parent: 1, user: 501, name: "p\($0)",
+                        path: $0 < 2 ? app + "p\($0)" : "/bin/p\($0)",
+                        started: 1
                     )
                 }, hiddenProcesses: 0
             )
@@ -117,7 +139,8 @@ struct LoadMeterTests {
 struct RecorderTests {
     private func result(_ files: [(String, Int64)]) -> RecordingResult {
         RecordingResult(
-            started: .now, ended: .now, newFiles: files.map { .init(path: $0.0, size: $0.1) }, changedFiles: [], goneCount: 0,
+            started: .now, ended: .now, newFiles: files.map { .init(path: $0.0, size: $0.1) }, changedFiles: [],
+            goneCount: 0,
             freeSpace: [100, 40, 70], isIncomplete: false
         )
     }
@@ -130,7 +153,11 @@ struct RecorderTests {
     @Test func `finds out who wrote what`() {
         let result = result([("/Users/a/one/out.bin", 10), ("/Users/a/two/out.bin", 20), ("/Users/a/none", 5)])
         let named = result.attributed(with: WriteTrace(entries: [
-            .init(process: "cc", name: "one/out.bin", bytes: 10), .init(process: "ld", name: "/Users/a/two/out.bin", bytes: 1),
+            .init(process: "cc", name: "one/out.bin", bytes: 10), .init(
+                process: "ld",
+                name: "/Users/a/two/out.bin",
+                bytes: 1
+            ),
             .init(process: "other", name: "out.bin", bytes: 999), .init(process: "x", name: "wo/out.bin", bytes: 999),
         ]))
         #expect(named.newFiles.map(\.writer) == ["cc", "ld", nil])
@@ -145,7 +172,10 @@ struct RecorderTests {
         #expect(!matches("b/c", "/a/xb/c"))
         #expect(matches("/a/b/c", "/a/b/c"))
         #expect(!matches("/b/c", "/a/b/c"))
-        #expect(matches(String(repeating: "d", count: 100) + "/" + String(repeating: "e", count: 30), "/x/" + String(repeating: "d", count: 200) + "/" + String(repeating: "e", count: 30)))
+        #expect(matches(
+            String(repeating: "d", count: 100) + "/" + String(repeating: "e", count: 30),
+            "/x/" + String(repeating: "d", count: 200) + "/" + String(repeating: "e", count: 30)
+        ))
     }
 
     @Test func `sums up places`() {
@@ -185,7 +215,12 @@ struct RecorderTests {
 }
 
 struct ActionTests {
-    private func process(_ path: String, user: UInt32 = getuid(), pid: Int32 = 99999, started: UInt64? = 1) -> RunningProcess {
+    private func process(
+        _ path: String,
+        user: UInt32 = getuid(),
+        pid: Int32 = 99999,
+        started: UInt64? = 1
+    ) -> RunningProcess {
         RunningProcess(pid: pid, parent: 1, user: user, name: "x", path: path, started: started)
     }
 
@@ -213,12 +248,17 @@ struct ActionTests {
         #expect(throws: ActionError.self) { try SystemActions(mode: .test(drives: [])).quit(picked) }
         #expect(child.isRunning)
         try live.quit(picked)
-        for _ in 0 ..< 100 where child.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0 ..< 100 where child.isRunning {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(!child.isRunning)
     }
 
     @Test func `reads who blocks ejecting`() {
-        let problem = SystemActions.ejectProblem("Volume X on disk5s1 failed to unmount: dissented by PID 78304 (/bin/sleep)\nDissenter parent PPID 1 (/bin/zsh)")
+        let problem = SystemActions
+            .ejectProblem(
+                "Volume X on disk5s1 failed to unmount: dissented by PID 78304 (/bin/sleep)\nDissenter parent PPID 1 (/bin/zsh)"
+            )
         #expect(problem.blocker == 78304)
         #expect(problem.message.contains("“sleep”"))
         #expect(SystemActions.ejectProblem("dissented by PID 0 (kernel)").blocker == nil)
@@ -236,8 +276,11 @@ struct ActionTests {
         }
     }
 
-    @Test func `the install script survives odd names`() throws {
-        let script = HelperInstaller.installScript(source: "/Users/o'neil/a \"b\" $(touch x)/h", requirement: "anchor apple and identifier \"a\"")
+    @Test func `the install script survives odd names`() {
+        let script = HelperInstaller.installScript(
+            source: "/Users/o'neil/a \"b\" $(touch x)/h",
+            requirement: "anchor apple and identifier \"a\""
+        )
         #expect(script.contains("cp '/Users/o'\\''neil/a \"b\" $(touch x)/h' \"$work/helper\""))
         #expect(HelperInstaller.literal("a\\b\"c") == "\"a\\\\b\\\"c\"")
         // Understood by the shell, and still in one piece after going through AppleScript.

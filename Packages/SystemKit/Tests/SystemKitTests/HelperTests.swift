@@ -88,11 +88,24 @@ struct HelperTests {
         let elsewhere = folder.appending(path: "target")
         try PropertyListSerialization.data(fromPropertyList: ["Label": "com.example.link"], format: .xml, options: 0)
             .write(to: elsewhere)
-        try FileManager.default.createSymbolicLink(at: folder.appending(path: "link.plist"), withDestinationURL: elsewhere)
+        try FileManager.default.createSymbolicLink(
+            at: folder.appending(path: "link.plist"),
+            withDestinationURL: elsewhere
+        )
 
         let jobs = HelperJobs(daemonFolder: folder.path)
         #expect(try jobs.daemonFile("com.example.one") == folder.path + "/file-com.example.one.plist")
-        for label in ["com.apple.fake", "COM.APPLE.fake", Helper.label, "com.example.link", "com.example.two", "", "-k", "a/b", "a b"] {
+        for label in [
+            "com.apple.fake",
+            "COM.APPLE.fake",
+            Helper.label,
+            "com.example.link",
+            "com.example.two",
+            "",
+            "-k",
+            "a/b",
+            "a b",
+        ] {
             #expect(throws: HelperError.self) { try jobs.daemonFile(label) }
         }
     }
@@ -103,7 +116,10 @@ struct HelperTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         try Data(repeating: 1, count: 1 << 20).write(to: folder.appending(path: "a"))
         try FileManager.default.linkItem(at: folder.appending(path: "a"), to: folder.appending(path: "b"))
-        try FileManager.default.createSymbolicLink(at: folder.appending(path: "c"), withDestinationURL: URL(filePath: "/usr"))
+        try FileManager.default.createSymbolicLink(
+            at: folder.appending(path: "c"),
+            withDestinationURL: URL(filePath: "/usr")
+        )
         let size = FolderSize.measure(folder.path)
         #expect(size.items == 4)
         #expect(size.allocated >= 1 << 20 && size.allocated < 3 << 19)
@@ -112,7 +128,10 @@ struct HelperTests {
 
     @Test func `records until it's stopped`() throws {
         let line = "13:07:51.0  WrData[A]  D=0x1  B=0x10 /dev/disk3s1  file   0.000468 W dd.1"
-        let recorder = try TraceRecorder(program: "/bin/sh", arguments: ["-c", "echo '\(line)'; echo '\(line)'; exec sleep 60"])
+        let recorder = try TraceRecorder(
+            program: "/bin/sh",
+            arguments: ["-c", "echo '\(line)'; echo '\(line)'; exec sleep 60"]
+        )
         Thread.sleep(forTimeInterval: 0.5)
         #expect(recorder.stop().entries == [.init(process: "dd", name: "file", bytes: 32)])
     }

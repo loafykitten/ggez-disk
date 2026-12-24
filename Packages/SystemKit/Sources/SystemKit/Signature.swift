@@ -40,7 +40,8 @@ public enum Signature: Codable, Sendable, Hashable {
         let status = SecStaticCodeCheckValidity(code, flags, nil)
         if status == errSecCSUnsigned { return .none }
         guard status == errSecSuccess else { return .unknown }
-        if let appleRequirement, SecStaticCodeCheckValidity(code, flags, appleRequirement) == errSecSuccess { return .apple }
+        if let appleRequirement,
+           SecStaticCodeCheckValidity(code, flags, appleRequirement) == errSecSuccess { return .apple }
         var info: CFDictionary?
         let details = SecCSFlags(rawValue: kSecCSSigningInformation)
         guard SecCodeCopySigningInformation(code, details, &info) == errSecSuccess, let info = info as? [CFString: Any]

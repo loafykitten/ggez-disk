@@ -5,7 +5,9 @@ import Testing
 
 private func plist(_ value: Any) -> Data {
     // Test values are always valid.
-    try! PropertyListSerialization.data(fromPropertyList: value, format: .xml, options: 0) // swiftlint:disable:this force_try
+    // swiftlint:disable:next force_try
+    try! PropertyListSerialization
+        .data(fromPropertyList: value, format: .xml, options: 0)
 }
 
 /// A folder that is removed again afterwards.
@@ -67,14 +69,19 @@ struct StartupItemTests {
     @Test func `reads the files`() throws {
         let home = try TemporaryFolder()
         try home.write("Library/LaunchAgents/a.plist", plist([
-            "Label": "com.example.a", "ProgramArguments": ["/bin/sh", "-c", "/Users/x/run.sh", "/opt/x.sh"], "RunAtLoad": true,
+            "Label": "com.example.a", "ProgramArguments": ["/bin/sh", "-c", "/Users/x/run.sh", "/opt/x.sh"],
+            "RunAtLoad": true,
         ]))
-        try home.write("Library/LaunchAgents/b.plist", plist(["Label": "com.example.b", "Program": "/opt/b", "StartInterval": 60]))
+        try home.write(
+            "Library/LaunchAgents/b.plist",
+            plist(["Label": "com.example.b", "Program": "/opt/b", "StartInterval": 60])
+        )
         try home.write("Library/LaunchAgents/broken.plist", Data("nope".utf8))
         try home.write("Some.app/Contents/Library/LaunchDaemons/c.plist", plist([
             "Label": "com.example.c", "BundleProgram": "Contents/MacOS/c", "KeepAlive": true,
         ]))
-        let items = StartupItems.fromFiles(home: home.path, apps: [home.path + "/Some.app"]).filter { $0.label.hasPrefix("com.example.") }
+        let items = StartupItems.fromFiles(home: home.path, apps: [home.path + "/Some.app"])
+            .filter { $0.label.hasPrefix("com.example.") }
         #expect(items.map(\.label) == ["com.example.a", "com.example.b", "com.example.c"])
         #expect(items.map(\.start) == [.atLogin, .onSchedule, .atLogin])
         #expect(items[0].script == "/Users/x/run.sh")
@@ -123,7 +130,8 @@ struct StartupItemTests {
     }
 
     @Test func `reads names from certificates`() {
-        #expect(Signature.developerName("Developer ID Application: Some Company (US) (ABCDE12345)") == "Some Company (US)")
+        #expect(Signature
+            .developerName("Developer ID Application: Some Company (US) (ABCDE12345)") == "Some Company (US)")
         #expect(Signature.developerName("Apple Mac OS Application Signing") == "Apple Mac OS Application Signing")
         #expect(Signature.of("/bin/ls") == .apple)
         #expect(Signature.of("/etc/hosts") == .none)
@@ -196,6 +204,7 @@ struct CrashReportTests {
 
     @Test func `reads a crash`() throws {
         let report = try #require(CrashReports.parse(Self.ips(
+            // swiftlint:disable:next line_length
             #"{"app_name":"Helper","timestamp":"2026-12-23 18:27:46.00 -0600","app_version":"1.2","bug_type":"309","bundleID":"com.example","is_first_party":0}"#,
             #"""
             {"procPath":"/Applications/Some App.app/Contents/MacOS/Helper",
@@ -214,12 +223,14 @@ struct CrashReportTests {
 
     @Test func `leaves out reports made on purpose, and unknown ones`() {
         let time = #""timestamp":"2026-12-23 18:27:46.00 -0600""#
-        #expect(CrashReports.parse(Self.ips("{\(time),\"bug_type\":\"309\",\"is_simulated\":1}", "{}"), file: "") == nil)
+        #expect(CrashReports
+            .parse(Self.ips("{\(time),\"bug_type\":\"309\",\"is_simulated\":1}", "{}"), file: "") == nil)
         #expect(CrashReports.parse(Self.ips("{\(time),\"bug_type\":\"999\"}", "{}"), file: "") == nil)
         #expect(CrashReports.parse(Data("{".utf8), file: "") == nil)
         #expect(CrashReports.parse(Data(), file: "") == nil)
         // The report itself is damaged, but its header still says something.
-        #expect(CrashReports.parse(Self.ips("{\(time),\"bug_type\":\"309\",\"app_name\":\"A\"}", "{oops"), file: "")?.name == "A")
+        #expect(CrashReports.parse(Self.ips("{\(time),\"bug_type\":\"309\",\"app_name\":\"A\"}", "{oops"), file: "")?
+            .name == "A")
     }
 
     @Test func `reads a memory report and an overuse report`() throws {
@@ -250,7 +261,8 @@ struct DriveHealthTests {
             "TotalSize": Int64(500_277_792_768), "MediaName": "SSD ", "Internal": true, "SolidState": true,
             "BusProtocol": "Apple Fabric", "SMARTStatus": "Verified",
             "SMARTDeviceSpecificKeysMayVaryNotGuaranteed": [
-                "PERCENTAGE_USED": 2, "AVAILABLE_SPARE": 100, "AVAILABLE_SPARE_THRESHOLD": 99, "DATA_UNITS_WRITTEN_0": 206_141_601,
+                "PERCENTAGE_USED": 2, "AVAILABLE_SPARE": 100, "AVAILABLE_SPARE_THRESHOLD": 99,
+                "DATA_UNITS_WRITTEN_0": 206_141_601,
                 "TEMPERATURE": 315, "MEDIA_ERRORS_0": 0, "POWER_ON_HOURS_0": 2926,
             ],
         ]))
@@ -273,7 +285,10 @@ struct DriveHealthTests {
     @Test func `finds the drive a volume is on`() {
         let result = DriveHealth.volumes(in: ["AllDisksAndPartitions": [
             ["DeviceIdentifier": "disk3", "APFSPhysicalStores": [["DeviceIdentifier": "disk0s2"]], "APFSVolumes": [
-                ["VolumeName": "Macintosh HD", "MountPoint": "/"], ["VolumeName": "Preboot", "MountPoint": "/System/Volumes/Preboot"],
+                ["VolumeName": "Macintosh HD", "MountPoint": "/"], [
+                    "VolumeName": "Preboot",
+                    "MountPoint": "/System/Volumes/Preboot",
+                ],
                 ["VolumeName": "Recovery"],
             ]],
             ["DeviceIdentifier": "disk12", "Partitions": [["VolumeName": "Stick", "MountPoint": "/Volumes/Stick"]]],
@@ -362,8 +377,20 @@ struct AppInventoryTests {
 
     @Test func `finds Intel parts`() throws {
         let home = try TemporaryFolder()
-        let intel = Data([0xCF, 0xFA, 0xED, 0xFE, 0x07, 0, 0, 0x01]), arm = Data([0xCF, 0xFA, 0xED, 0xFE, 0x0C, 0, 0, 0x01])
-        try home.write("Applications/New.app/Contents/Info.plist", plist(["CFBundleExecutable": "New", "CFBundleShortVersionString": "3"]))
+        let intel = Data([0xCF, 0xFA, 0xED, 0xFE, 0x07, 0, 0, 0x01]), arm = Data([
+            0xCF,
+            0xFA,
+            0xED,
+            0xFE,
+            0x0C,
+            0,
+            0,
+            0x01,
+        ])
+        try home.write(
+            "Applications/New.app/Contents/Info.plist",
+            plist(["CFBundleExecutable": "New", "CFBundleShortVersionString": "3"])
+        )
         try home.write("Applications/New.app/Contents/MacOS/New", arm)
         try home.write("Applications/New.app/Contents/Frameworks/old.dylib", intel)
         for spare in ["Resources/prebuilds/darwin-x64/pty.node", "Frameworks/libswiftAppKit.dylib"] {

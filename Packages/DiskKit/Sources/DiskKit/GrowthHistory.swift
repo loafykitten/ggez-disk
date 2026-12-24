@@ -146,8 +146,10 @@ private struct Overlay {
         let first = cycles(known.map { shown[row + $0] }, known.map { dates[$0] })
         let second = cycles(known.map { full[row + $0] }, known.map { dates[$0] })
         if let first, let second {
-            return (.comesBack(times: min(first.times, second.times), days: max(first.days, second.days)),
-                    min(first.amount, second.amount))
+            return (
+                .comesBack(times: min(first.times, second.times), days: max(first.days, second.days)),
+                min(first.amount, second.amount)
+            )
         }
         let growth = min(steadyGrowth(known.map { shown[row + $0] }), steadyGrowth(known.map { full[row + $0] }))
         return growth >= GrowthHistory.smallestAmount ? (.keepsGrowing, growth) : nil
@@ -160,7 +162,11 @@ private struct Overlay {
         for (size, date) in zip(sizes, dates).dropFirst() {
             if !isDown {
                 if size > peak { peak = size }
-                if peak - size >= GrowthHistory.smallestAmount, peak - size >= peak / 3 { (isDown, low, lowDate) = (true, size, date) }
+                if peak - size >= GrowthHistory.smallestAmount, peak - size >= peak / 3 { (isDown, low, lowDate) = (
+                    true,
+                    size,
+                    date
+                ) }
             } else if size <= low {
                 (low, lowDate) = (size, date)
             } else if size - low >= max((peak - low) / 2, GrowthHistory.smallestAmount) {

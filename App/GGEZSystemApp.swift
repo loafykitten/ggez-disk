@@ -5,9 +5,17 @@ struct GGEZSystemApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
 
+    init() {
+        // Otherwise macOS takes the value of a launch option for a file to open, and shows no window.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+    }
+
     var body: some Scene {
         Window("GGEZ System", id: "main") {
-            ContentView().environment(model).onAppear { delegate.basket = model.basket }
+            ContentView().environment(model).onAppear {
+                delegate.basket = model.basket
+                delegate.system = model.system
+            }
         }
         .defaultSize(width: 1180, height: 760)
         .commands { AppCommands(model: model) }
@@ -17,6 +25,11 @@ struct GGEZSystemApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the app, so quitting can wait for a move or delete to reach a safe point.
     var basket: Basket?
+    var system: SystemModel?
+
+    func applicationWillTerminate(_: Notification) {
+        system?.helper.disconnect()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let basket, basket.isBusy else { return .terminateNow }
@@ -45,6 +58,9 @@ struct AppCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Helper…") { model.system.helper.isSheetShown = true }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Scan a Folder…") { model.chooseFolder() }.keyboardShortcut("o")
         }
@@ -67,6 +83,12 @@ struct AppCommands: Commands {
                 .keyboardShortcut("]").disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
             Button("Enclosing Folder") { session?.goUp() }
                 .keyboardShortcut(.upArrow).disabled(session?.isBrowsing != true || session?.canGoUp != true)
+        }
+        CommandMenu("Tools") {
+            ForEach(Array(Tool.allCases.enumerated()), id: \.element) { index, tool in
+                Button(tool.title) { model.destination = .tool(tool) }
+                    .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))))
+            }
         }
         CommandMenu("Scan") {
             let session = model.selection.map { model.session(for: $0) }

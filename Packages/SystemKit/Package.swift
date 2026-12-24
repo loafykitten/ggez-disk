@@ -18,7 +18,13 @@ let package = Package(
         .target(name: "SystemKit", dependencies: ["ProcessKit"], linkerSettings: [.linkedLibrary("sqlite3")]),
         .target(name: "SystemActions", dependencies: ["ProcessKit", "SystemKit", "HelperKit"]),
         .testTarget(
-            name: "SystemKitTests", dependencies: ["ProcessKit", "HelperKit", "HelperServer", "SystemKit", "SystemActions"]
+            name: "SystemKitTests", dependencies: [
+                "ProcessKit",
+                "HelperKit",
+                "HelperServer",
+                "SystemKit",
+                "SystemActions",
+            ]
         ),
     ],
     swiftLanguageModes: [.v6]

@@ -110,43 +110,126 @@ public enum Permissions {
     }
 
     private static let known: [String: Service] = [
-        "SystemPolicyAllFiles": Service(name: "Full Disk Access", symbol: "externaldrive", isPowerful: true, page: "Privacy_AllFiles"),
-        "Accessibility": Service(name: "Accessibility", symbol: "accessibility", isPowerful: true, page: "Privacy_Accessibility"),
-        "ScreenCapture": Service(
-            name: "Screen Recording", symbol: "rectangle.dashed.badge.record", isPowerful: true, page: "Privacy_ScreenCapture"
+        "SystemPolicyAllFiles": Service(
+            name: "Full Disk Access",
+            symbol: "externaldrive",
+            isPowerful: true,
+            page: "Privacy_AllFiles"
         ),
-        "ListenEvent": Service(name: "Input Monitoring", symbol: "keyboard", isPowerful: true, page: "Privacy_ListenEvent"),
-        "PostEvent": Service(name: "Send Keystrokes", symbol: "keyboard.badge.ellipsis", isPowerful: true, page: "Privacy_Accessibility"),
-        "AppleEvents": Service(name: "Control Other Apps", symbol: "gearshape.2", isPowerful: true, page: "Privacy_Automation"),
-        "SystemPolicyAppBundles": Service(name: "Change Other Apps", symbol: "app.badge", isPowerful: true, page: "Privacy_AppBundles"),
+        "Accessibility": Service(
+            name: "Accessibility",
+            symbol: "accessibility",
+            isPowerful: true,
+            page: "Privacy_Accessibility"
+        ),
+        "ScreenCapture": Service(
+            name: "Screen Recording", symbol: "rectangle.dashed.badge.record", isPowerful: true,
+            page: "Privacy_ScreenCapture"
+        ),
+        "ListenEvent": Service(
+            name: "Input Monitoring",
+            symbol: "keyboard",
+            isPowerful: true,
+            page: "Privacy_ListenEvent"
+        ),
+        "PostEvent": Service(
+            name: "Send Keystrokes",
+            symbol: "keyboard.badge.ellipsis",
+            isPowerful: true,
+            page: "Privacy_Accessibility"
+        ),
+        "AppleEvents": Service(
+            name: "Control Other Apps",
+            symbol: "gearshape.2",
+            isPowerful: true,
+            page: "Privacy_Automation"
+        ),
+        "SystemPolicyAppBundles": Service(
+            name: "Change Other Apps",
+            symbol: "app.badge",
+            isPowerful: true,
+            page: "Privacy_AppBundles"
+        ),
         "SystemPolicySysAdminFiles": Service(
-            name: "Administer This Mac", symbol: "person.badge.key", isPowerful: true, page: "Privacy_SystemPolicySysAdminFiles"
+            name: "Administer This Mac", symbol: "person.badge.key", isPowerful: true,
+            page: "Privacy_SystemPolicySysAdminFiles"
         ),
         "DeveloperTool": Service(name: "Developer Tools", symbol: "hammer", isPowerful: true, page: "Privacy_DevTools"),
-        "RemoteDesktop": Service(name: "Remote Desktop", symbol: "display", isPowerful: true, page: "Privacy_RemoteDesktop"),
+        "RemoteDesktop": Service(
+            name: "Remote Desktop",
+            symbol: "display",
+            isPowerful: true,
+            page: "Privacy_RemoteDesktop"
+        ),
         "Microphone": Service(name: "Microphone", symbol: "mic", isPowerful: true, page: "Privacy_Microphone"),
         "Camera": Service(name: "Camera", symbol: "camera", isPowerful: true, page: "Privacy_Camera"),
-        "AudioCapture": Service(name: "System Audio", symbol: "waveform", isPowerful: true, page: "Privacy_AudioCapture"),
-        "SystemPolicyDesktopFolder": Service(name: "Desktop", symbol: "menubar.dock.rectangle", isPowerful: false, page: "Privacy_FilesAndFolders"),
-        "SystemPolicyDocumentsFolder": Service(name: "Documents", symbol: "doc", isPowerful: false, page: "Privacy_FilesAndFolders"),
+        "AudioCapture": Service(
+            name: "System Audio",
+            symbol: "waveform",
+            isPowerful: true,
+            page: "Privacy_AudioCapture"
+        ),
+        "SystemPolicyDesktopFolder": Service(
+            name: "Desktop",
+            symbol: "menubar.dock.rectangle",
+            isPowerful: false,
+            page: "Privacy_FilesAndFolders"
+        ),
+        "SystemPolicyDocumentsFolder": Service(
+            name: "Documents",
+            symbol: "doc",
+            isPowerful: false,
+            page: "Privacy_FilesAndFolders"
+        ),
         "SystemPolicyDownloadsFolder": Service(
             name: "Downloads", symbol: "arrow.down.circle", isPowerful: false, page: "Privacy_FilesAndFolders"
         ),
-        "SystemPolicyNetworkVolumes": Service(name: "Network Drives", symbol: "server.rack", isPowerful: false, page: "Privacy_FilesAndFolders"),
-        "SystemPolicyRemovableVolumes": Service(
-            name: "External Drives", symbol: "externaldrive.connected.to.line.below", isPowerful: false, page: "Privacy_FilesAndFolders"
+        "SystemPolicyNetworkVolumes": Service(
+            name: "Network Drives",
+            symbol: "server.rack",
+            isPowerful: false,
+            page: "Privacy_FilesAndFolders"
         ),
-        "SystemPolicyAppData": Service(name: "Other Apps' Data", symbol: "square.stack", isPowerful: true, page: "Privacy_AppData"),
-        "FileProviderDomain": Service(name: "Cloud Files", symbol: "icloud", isPowerful: false, page: "Privacy_FilesAndFolders"),
+        "SystemPolicyRemovableVolumes": Service(
+            name: "External Drives", symbol: "externaldrive.connected.to.line.below", isPowerful: false,
+            page: "Privacy_FilesAndFolders"
+        ),
+        "SystemPolicyAppData": Service(
+            name: "Other Apps' Data",
+            symbol: "square.stack",
+            isPowerful: true,
+            page: "Privacy_AppData"
+        ),
+        "FileProviderDomain": Service(
+            name: "Cloud Files",
+            symbol: "icloud",
+            isPowerful: false,
+            page: "Privacy_FilesAndFolders"
+        ),
         "Ubiquity": Service(name: "iCloud", symbol: "icloud", isPowerful: false, page: nil),
-        "AddressBook": Service(name: "Contacts", symbol: "person.crop.circle", isPowerful: false, page: "Privacy_Contacts"),
+        "AddressBook": Service(
+            name: "Contacts",
+            symbol: "person.crop.circle",
+            isPowerful: false,
+            page: "Privacy_Contacts"
+        ),
         "Calendar": Service(name: "Calendars", symbol: "calendar", isPowerful: false, page: "Privacy_Calendars"),
         "Reminders": Service(name: "Reminders", symbol: "checklist", isPowerful: false, page: "Privacy_Reminders"),
         "Photos": Service(name: "Photos", symbol: "photo", isPowerful: false, page: "Privacy_Photos"),
         "PhotosAdd": Service(name: "Add Photos", symbol: "photo.badge.plus", isPowerful: false, page: "Privacy_Photos"),
         "MediaLibrary": Service(name: "Media Library", symbol: "music.note", isPowerful: false, page: "Privacy_Media"),
-        "BluetoothAlways": Service(name: "Bluetooth", symbol: "dot.radiowaves.right", isPowerful: false, page: "Privacy_Bluetooth"),
-        "SpeechRecognition": Service(name: "Speech Recognition", symbol: "waveform.badge.mic", isPowerful: false, page: "Privacy_SpeechRecognition"),
+        "BluetoothAlways": Service(
+            name: "Bluetooth",
+            symbol: "dot.radiowaves.right",
+            isPowerful: false,
+            page: "Privacy_Bluetooth"
+        ),
+        "SpeechRecognition": Service(
+            name: "Speech Recognition",
+            symbol: "waveform.badge.mic",
+            isPowerful: false,
+            page: "Privacy_SpeechRecognition"
+        ),
         "Willow": Service(name: "Home", symbol: "homekit", isPowerful: false, page: "Privacy_HomeKit"),
         "FocusStatus": Service(name: "Focus", symbol: "moon", isPowerful: false, page: "Privacy_Focus"),
         "UserTracking": Service(name: "Tracking", symbol: "hand.raised", isPowerful: false, page: "Privacy_Tracking"),

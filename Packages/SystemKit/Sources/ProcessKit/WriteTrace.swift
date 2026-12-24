@@ -70,12 +70,16 @@ public struct WriteTally: Sendable {
         let space = UInt8(ascii: " ")
         func skipSpaces(_ index: Int) -> Int {
             var index = index
-            while index < bytes.count, bytes[index] == space { index += 1 }
+            while index < bytes.count, bytes[index] == space {
+                index += 1
+            }
             return index
         }
         func wordEnd(_ index: Int) -> Int {
             var index = index
-            while index < bytes.count, bytes[index] != space { index += 1 }
+            while index < bytes.count, bytes[index] != space {
+                index += 1
+            }
             return index
         }
         func word(_ range: Range<Int>) -> String {
@@ -97,7 +101,9 @@ public struct WriteTally: Sendable {
         fields: while index < bytes.count {
             let end = wordEnd(index)
             let field = word(index ..< end)
-            if field.hasPrefix("F=") || field.hasPrefix("D=0x") || field.hasPrefix("O=0x") || field.hasPrefix("/dev/disk") {
+            if field.hasPrefix("F=") || field.hasPrefix("D=0x") || field.hasPrefix("O=0x") || field
+                .hasPrefix("/dev/disk")
+            {
                 index = skipSpaces(end)
             } else if field.hasPrefix("B=0x") {
                 size = Int64(field.dropFirst(4), radix: 16) ?? 0
@@ -124,7 +130,9 @@ public struct WriteTally: Sendable {
             processStart = skipSpaces(processStart + 1)
         }
         var nameEnd = time.lowerBound
-        while nameEnd > index, bytes[nameEnd - 1] == space { nameEnd -= 1 }
+        while nameEnd > index, bytes[nameEnd - 1] == space {
+            nameEnd -= 1
+        }
         guard processStart < dot, nameEnd > index else { return nil }
         var name = word(index ..< nameEnd)
         // "[-2]//private/…" is a name relative to the working folder; "[5]/x" to an open folder.
@@ -148,7 +156,9 @@ public struct WriteTally: Sendable {
                index + 7 < bytes.count, bytes[index + 7] == UInt8(ascii: " "), isDigit(index - 1)
             {
                 var first = index - 1
-                while first > start, isDigit(first - 1) { first -= 1 }
+                while first > start, isDigit(first - 1) {
+                    first -= 1
+                }
                 if bytes[first - 1] == UInt8(ascii: " ") { return first ..< index + 7 }
             }
             index -= 1

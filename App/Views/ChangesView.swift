@@ -6,8 +6,23 @@ import SwiftUI
 struct ChangesView: View {
     let session: ScanSession
     let tree: FileTree
+    @State private var showsOverTime = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            if session.phase == .finished(.complete), !session.changes.isUnrecognizable {
+                Picker("Compare", selection: $showsOverTime) {
+                    Text("Since One Scan").tag(false)
+                    Text("Over Time").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 10)
+                .onChange(of: showsOverTime) { session.selection = [] }
+            }
+            if showsOverTime { GrowthView(session: session, tree: tree) } else { comparison }
+        }
+    }
+
+    @ViewBuilder private var comparison: some View {
         let changes = session.changes
         if session.phase != .finished(.complete) {
             message(

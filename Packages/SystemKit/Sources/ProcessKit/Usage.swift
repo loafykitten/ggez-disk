@@ -23,7 +23,7 @@ public struct ProcessUsage: Codable, Sendable, Hashable {
 
 public enum Usage {
     /// Processor time is counted in ticks of the machine's clock.
-    private static let timebase: (Double) = {
+    private static let timebase: Double = {
         var info = mach_timebase_info()
         mach_timebase_info(&info)
         return Double(info.numer) / Double(max(1, info.denom))

@@ -114,7 +114,9 @@ public enum OpenFiles {
         }
         if !onlyDeleted {
             var folders = proc_vnodepathinfo()
-            if ProcessList.read(pid, PROC_PIDVNODEPATHINFO, into: &folders), folders.pvi_cdir.vip_vi.vi_stat.vst_ino != 0 {
+            if ProcessList.read(pid, PROC_PIDVNODEPATHINFO, into: &folders),
+               folders.pvi_cdir.vip_vi.vi_stat.vst_ino != 0
+            {
                 result.append(file(pid, folders.pvi_cdir, use: .workingFolder))
             }
         }

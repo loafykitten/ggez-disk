@@ -59,6 +59,11 @@ public struct ArchiveReport: Sendable, Equatable {
         public var path: String
         public var kind: Kind
 
+        public init(path: String, kind: Kind) {
+            self.path = path
+            self.kind = kind
+        }
+
         public var id: String {
             path
         }
@@ -171,7 +176,8 @@ public final class ArchiveChecker: Sendable {
     }
 
     private func save(_ archive: Archive) throws(OperationError) {
-        guard let data = try? JSONEncoder().encode(archive) else { throw .unsupported("The checksums couldn't be saved.") }
+        guard let data = try? JSONEncoder().encode(archive)
+        else { throw .unsupported("The checksums couldn't be saved.") }
         try save(data, to: headerFile(archive.id))
     }
 
@@ -202,7 +208,8 @@ public final class ArchiveChecker: Sendable {
                 throw .unsupported("“\(file.path)” couldn't be read completely.")
             }
             records.append(Record(
-                path: file.path, size: file.size, seconds: file.modified.tv_sec, nanoseconds: file.modified.tv_nsec, hash: hash
+                path: file.path, size: file.size, seconds: file.modified.tv_sec, nanoseconds: file.modified.tv_nsec,
+                hash: hash
             ))
         }
         let shown = PathMapper.system.finderPath(path)
@@ -217,7 +224,8 @@ public final class ArchiveChecker: Sendable {
         )
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
-        guard let data = try? encoder.encode(records), let packed = try? (data as NSData).compressed(using: .lzfse) as Data
+        guard let data = try? encoder.encode(records),
+              let packed = try? (data as NSData).compressed(using: .lzfse) as Data
         else { throw .unsupported("The checksums couldn't be saved.") }
         // The list first: a header without one would be an archive that can't be checked.
         try save(packed, to: recordsFile(archive.id))
@@ -280,7 +288,8 @@ public final class ArchiveChecker: Sendable {
 
     /// Files the system keeps for itself, which change all the time.
     private static let ignored: Set<String> = [
-        ".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100", ".localized",
+        ".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems", ".DocumentRevisions-V100",
+        ".localized",
     ]
 
     private func list(_ path: String) throws(OperationError) -> (files: [Found], unreadable: [String]) {

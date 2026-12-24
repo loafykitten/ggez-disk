@@ -30,7 +30,8 @@ public struct PhysicalDrive: Sendable, Hashable, Identifiable {
         public var celsius: Int?
 
         public init(
-            percentUsed: Int, spare: Int? = nil, spareLimit: Int? = nil, bytesWritten: Int64? = nil, hoursOn: Int? = nil,
+            percentUsed: Int, spare: Int? = nil, spareLimit: Int? = nil, bytesWritten: Int64? = nil,
+            hoursOn: Int? = nil,
             errors: Int? = nil, unsafeShutdowns: Int? = nil, celsius: Int? = nil
         ) {
             self.percentUsed = percentUsed
@@ -190,7 +191,8 @@ public enum DriveHealth {
         }
         for disk in list["AllDisksAndPartitions"] as? [[String: Any]] ?? [] {
             guard let id = disk["DeviceIdentifier"] as? String else { continue }
-            let stores = (disk["APFSPhysicalStores"] as? [[String: Any]])?.compactMap { $0["DeviceIdentifier"] as? String }
+            let stores = (disk["APFSPhysicalStores"] as? [[String: Any]])?
+                .compactMap { $0["DeviceIdentifier"] as? String }
             let parts = (disk["APFSVolumes"] as? [[String: Any]] ?? []) + (disk["Partitions"] as? [[String: Any]] ?? [])
             for part in parts {
                 guard let name = part["VolumeName"] as? String, let place = part["MountPoint"] as? String,

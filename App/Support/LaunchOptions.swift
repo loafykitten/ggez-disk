@@ -3,7 +3,7 @@ import FileOps
 import Foundation
 
 /// Launch arguments used by automated tests and demos.
-struct LaunchOptions {
+nonisolated struct LaunchOptions {
     /// `--confine-operations-to <path>`, repeatable: file operations are refused anywhere else.
     var confinement: [String]?
     /// `--move-destination <path>`: used instead of the folder picker. Test mode only.
@@ -21,6 +21,12 @@ struct LaunchOptions {
     var heldFolder: String?
     /// `--appearance light|dark`
     var appearance: String?
+    /// `--demo`: the tools show made-up data, and nothing can be changed.
+    var isDemo = false
+    /// `--no-helper`, together with `--demo`: as if the helper weren't set up.
+    var hidesHelper = false
+    /// `--tool <name>`: open one of the tools.
+    var tool: Tool?
     /// `--reduce-motion`
     var reduceMotion = false
 
@@ -48,10 +54,15 @@ struct LaunchOptions {
             case "--hold-folder": heldFolder = value()
             case "--appearance": appearance = value()
             case "--reduce-motion": reduceMotion = true
+            case "--demo": isDemo = true
+            case "--no-helper": hidesHelper = true
+            case "--tool": tool = value().flatMap(Tool.init(rawValue:))
             default: break
             }
             index += 1
         }
+        // Made-up data must never lead to real changes.
+        if isDemo, confinement == nil { confinement = [""] }
         #if DEBUG
             // A development build opened any other way, such as by double-clicking, can't change files.
             if confinement == nil { confinement = [""] }
@@ -70,11 +81,17 @@ struct LaunchOptions {
         return ScanHistory(folder: historyPath.map { URL(filePath: $0) } ?? standard)
     }
 
+    /// Where the app may remember things about this Mac.
+    var storage: URL {
+        guard isTestMode else { return URL.applicationSupportDirectory.appending(path: "GGEZ Disk") }
+        return FileManager.default.temporaryDirectory.appending(path: "ggez-storage-\(getpid())")
+    }
+
     var isTestMode: Bool {
         confinement != nil
     }
 
-    var screen: NSScreen? {
+    @MainActor var screen: NSScreen? {
         guard let screenName else { return nil }
         return NSScreen.screens.first { $0.localizedName.localizedCaseInsensitiveContains(screenName) }
     }
