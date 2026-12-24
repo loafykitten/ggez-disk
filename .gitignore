@@ -5,3 +5,4 @@ xcuserdata/
 *.xcuserstate
 Config/Signing.local.xcconfig
 Packages/DiskKit/.swiftpm/
+Packages/SystemKit/.swiftpm/

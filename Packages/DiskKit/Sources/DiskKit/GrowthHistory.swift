@@ -1,0 +1,185 @@
+import Foundation
+
+/// What the saved scans say about how folders develop, beyond comparing just two of them.
+public struct GrowthHistory: Sendable, Equatable {
+    public struct Point: Sendable, Equatable {
+        public var date: Date
+        /// Nil if that scan couldn't read it.
+        public var size: Int64?
+    }
+
+    public enum Pattern: Sendable, Equatable {
+        /// Shrank a lot and then filled up again, this many times. `days` is the shortest time that took.
+        case comesBack(times: Int, days: Double)
+        /// Bigger, or the same, in every scan.
+        case keepsGrowing
+    }
+
+    public struct Item: Sendable, Equatable, Identifiable {
+        /// Names from the scanned folder down to the item.
+        public var path: [String]
+        public var isFolder: Bool
+        public var pattern: Pattern
+        /// How much came back or was added in total.
+        public var amount: Int64
+        /// Everything that was measured, so nobody has to believe a summary.
+        public var points: [Point]
+
+        public var id: [String] {
+            path
+        }
+    }
+
+    public static let smallestAmount: Int64 = 100_000_000
+    /// With fewer scans there is no pattern to see.
+    public static let fewestScans = 3
+
+    public var items: [Item] = []
+    public var scans = 0
+
+    /// `summaries`: oldest first.
+    public init(_ summaries: [(date: Date, summary: ScanSummary)], limit: Int = 60) {
+        scans = summaries.count
+        guard summaries.count >= Self.fewestScans else { return }
+        var overlay = Overlay(scans: summaries.count)
+        for (index, entry) in summaries.enumerated() {
+            overlay.add(entry.summary, scan: index)
+        }
+        let dates = summaries.map(\.date)
+        // What the things inside a folder already explain, so it isn't told again for every folder above.
+        var explained = [Int64](repeating: 0, count: overlay.names.count)
+        for place in overlay.names.indices.reversed() where overlay.kinds[place] != .synthetic {
+            var known = explained[place]
+            if place > 0, let found = overlay.pattern(at: place, dates: dates), known < found.amount / 2 {
+                known = found.amount
+                items.append(Item(
+                    path: overlay.path(to: place), isFolder: overlay.kinds[place] == .folder, pattern: found.pattern,
+                    amount: found.amount, points: zip(dates, overlay.sizes(at: place)).map { Point(date: $0, size: $1) }
+                ))
+            }
+            if place > 0 { explained[overlay.parents[place]] += known }
+        }
+        items.sort { ($0.amount, $1.path.count) > ($1.amount, $0.path.count) }
+        items = Array(items.prefix(limit))
+    }
+}
+
+/// All scans laid over each other.
+private struct Overlay {
+    private struct Key: Hashable {
+        var parent: Int
+        var name: String
+        var kind: ScanSummary.Kind
+    }
+
+    private static let unreadable: Int64 = -1
+
+    let scans: Int
+    private(set) var parents: [Int] = []
+    private(set) var names: [String] = []
+    private(set) var kinds: [ScanSummary.Kind] = []
+    /// One row of `scans` numbers per place. Things too small to be noted count as nothing.
+    private var shown: [Int64] = []
+    private var full: [Int64] = []
+    private var places: [Key: Int] = [:]
+
+    init(scans: Int) {
+        self.scans = scans
+    }
+
+    mutating func add(_ summary: ScanSummary, scan: Int) {
+        var mine: [Int] = []
+        mine.reserveCapacity(summary.names.count)
+        for index in summary.names.indices {
+            let parent = index == 0 ? -1 : mine[Int(summary.parents[index])]
+            let key = Key(parent: parent, name: summary.names[index], kind: summary.kinds[index])
+            let place: Int
+            if let known = places[key] {
+                place = known
+            } else {
+                place = names.count
+                places[key] = place
+                parents.append(parent)
+                names.append(key.name)
+                kinds.append(key.kind)
+                shown.append(contentsOf: repeatElement(0, count: scans))
+                full.append(contentsOf: repeatElement(0, count: scans))
+            }
+            mine.append(place)
+            let isUnreadable = summary.unreadable.contains(Int32(index))
+            shown[place * scans + scan] = isUnreadable ? Self.unreadable : summary.sizes[index]
+            full[place * scans + scan] = isUnreadable ? Self.unreadable : summary.fullSizes[index]
+        }
+    }
+
+    /// Unknown when the item or any folder above it couldn't be read.
+    private func isKnown(_ place: Int, _ scan: Int) -> Bool {
+        var current = place
+        while current >= 0 {
+            if shown[current * scans + scan] == Self.unreadable { return false }
+            current = parents[current]
+        }
+        return true
+    }
+
+    func sizes(at place: Int) -> [Int64?] {
+        (0 ..< scans).map { isKnown(place, $0) ? shown[place * scans + $0] : nil }
+    }
+
+    func path(to place: Int) -> [String] {
+        var parts: [String] = [], current = place
+        while current > 0 {
+            parts.append(names[current])
+            current = parents[current]
+        }
+        return parts.reversed()
+    }
+
+    func pattern(at place: Int, dates: [Date]) -> (pattern: GrowthHistory.Pattern, amount: Int64)? {
+        let row = place * scans
+        // Most places never had enough in them. Skip those before doing any work.
+        guard (0 ..< scans).contains(where: { shown[row + $0] >= GrowthHistory.smallestAmount }) else { return nil }
+        let known = (0 ..< scans).filter { isKnown(place, $0) }
+        guard known.count >= GrowthHistory.fewestScans else { return nil }
+        // Storage shared between copies can change owner without anything growing. Then only one of
+        // the two ways of counting moves, so the smaller change is the believable one.
+        let first = cycles(known.map { shown[row + $0] }, known.map { dates[$0] })
+        let second = cycles(known.map { full[row + $0] }, known.map { dates[$0] })
+        if let first, let second {
+            return (.comesBack(times: min(first.times, second.times), days: max(first.days, second.days)),
+                    min(first.amount, second.amount))
+        }
+        let growth = min(steadyGrowth(known.map { shown[row + $0] }), steadyGrowth(known.map { full[row + $0] }))
+        return growth >= GrowthHistory.smallestAmount ? (.keepsGrowing, growth) : nil
+    }
+
+    /// Times it lost at least a third of its size and then got at least half of that back.
+    private func cycles(_ sizes: [Int64], _ dates: [Date]) -> (times: Int, days: Double, amount: Int64)? {
+        var times = 0, amount: Int64 = 0, days = Double.infinity
+        var peak = sizes[0], low = sizes[0], lowDate = dates[0], isDown = false
+        for (size, date) in zip(sizes, dates).dropFirst() {
+            if !isDown {
+                if size > peak { peak = size }
+                if peak - size >= GrowthHistory.smallestAmount, peak - size >= peak / 3 { (isDown, low, lowDate) = (true, size, date) }
+            } else if size <= low {
+                (low, lowDate) = (size, date)
+            } else if size - low >= max((peak - low) / 2, GrowthHistory.smallestAmount) {
+                times += 1
+                amount += size - low
+                days = min(days, date.timeIntervalSince(lowDate) / 86400)
+                (isDown, peak) = (false, size)
+            }
+        }
+        return times > 0 ? (times, days, amount) : nil
+    }
+
+    private func steadyGrowth(_ sizes: [Int64]) -> Int64 {
+        var steps = 0
+        for (before, after) in zip(sizes, sizes.dropFirst()) {
+            // A little less now and then is still growing.
+            if after < before - before / 50 { return 0 }
+            if after - before >= GrowthHistory.smallestAmount / 10 { steps += 1 }
+        }
+        return steps >= 2 ? sizes[sizes.count - 1] - sizes[0] : 0
+    }
+}

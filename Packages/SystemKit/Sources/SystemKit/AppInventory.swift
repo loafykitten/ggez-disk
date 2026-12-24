@@ -233,12 +233,17 @@ public enum AppInventory {
                 guard Int32(entry.pointee.fts_info) == FTS_F, let info = entry.pointee.fts_statp else { continue }
                 let path = String(cString: entry.pointee.fts_path)
                 guard info.pointee.st_mode & 0o111 != 0 || libraries.contains((path as NSString).pathExtension) else { continue }
-                // Parts for iPhone simulators aren't meant to run on this Mac by themselves.
-                guard !path.contains("Simulator.platform"), MachO.architectures(of: path)?.isIntelOnly == true else { continue }
+                guard !isSpare(path.dropFirst(folder.count).lowercased()), MachO.architectures(of: path)?.isIntelOnly == true else { continue }
                 result.append(path)
             }
         }
         return result
+    }
+
+    /// Native apps often carry parts for Intel Macs that they never use on this one, and support files
+    /// for older versions of macOS. Those aren't a reason to worry.
+    static func isSpare(_ path: String) -> Bool {
+        ["x64", "x86_64", "x86-64", "avx", "sse4", "simulator", "/libswift", "rosetta"].contains { path.contains($0) }
     }
 
     // MARK: Files

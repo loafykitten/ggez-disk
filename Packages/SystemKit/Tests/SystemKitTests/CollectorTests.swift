@@ -366,6 +366,9 @@ struct AppInventoryTests {
         try home.write("Applications/New.app/Contents/Info.plist", plist(["CFBundleExecutable": "New", "CFBundleShortVersionString": "3"]))
         try home.write("Applications/New.app/Contents/MacOS/New", arm)
         try home.write("Applications/New.app/Contents/Frameworks/old.dylib", intel)
+        for spare in ["Resources/prebuilds/darwin-x64/pty.node", "Frameworks/libswiftAppKit.dylib"] {
+            try home.write("Applications/New.app/Contents/" + spare, intel)
+        }
         try home.write("Applications/Folder/Old.app/Contents/Info.plist", plist(["CFBundleExecutable": "Old"]))
         try home.write("Applications/Folder/Old.app/Contents/MacOS/Old", intel)
         try home.write("Library/Audio/Plug-Ins/VST3/Synth.vst3/Contents/MacOS/Synth.dylib", intel)
