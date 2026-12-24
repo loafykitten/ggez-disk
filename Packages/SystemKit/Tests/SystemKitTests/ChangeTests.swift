@@ -231,8 +231,12 @@ struct RecorderTests {
         #expect(Command.runBlocking("/usr/bin/tar", ["-cf", folder.path + "/a.tar", "-C", folder.path, "pack"])
             .isSuccess)
         try await Task.sleep(for: .milliseconds(1800))
+        // Only just there when the recording starts, but there.
+        try folder.write("recent", Data(repeating: 3, count: 300_000))
+        try await Task.sleep(for: .milliseconds(500))
         let recorder = try #require(FileRecorder(root: folder.path))
         try await Task.sleep(for: .milliseconds(300))
+        try FileManager.default.moveItem(atPath: folder.path + "/recent", toPath: folder.path + "/recent2")
         try FileManager.default.moveItem(atPath: folder.path + "/before", toPath: folder.path + "/after")
         try FileManager.default.createDirectory(atPath: folder.path + "/out", withIntermediateDirectories: false)
         #expect(Command.runBlocking("/usr/bin/tar", ["-xf", folder.path + "/a.tar", "-C", folder.path + "/out"])
@@ -244,7 +248,7 @@ struct RecorderTests {
         try await Task.sleep(for: .milliseconds(1200))
         let result = await Task.detached { recorder.finish(freeSpace: []) }.value
         #expect(result.newFiles.map { ($0.path as NSString).lastPathComponent } == ["final.bin"])
-        #expect(result.changedFiles.map { ($0.path as NSString).lastPathComponent } == ["after"])
+        #expect(result.changedFiles.map { ($0.path as NSString).lastPathComponent }.sorted() == ["after", "recent2"])
     }
 
     @Test func `notices new, changed and removed files`() async throws {

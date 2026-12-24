@@ -44,7 +44,7 @@ final class DriveHealthModel {
         } catch {
             message = error.message
         }
-        snapshots = await system.source.snapshots()
+        await load()
     }
 }
 

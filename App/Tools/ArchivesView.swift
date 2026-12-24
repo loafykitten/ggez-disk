@@ -28,19 +28,25 @@ final class ArchivesModel {
         ArchiveChecker(folder: LaunchOptions.current.storage.appending(path: "Archives"))
     }
 
+    @ObservationIgnored private var latest = 0
+
     func load(volumes: [Volume]) async {
         self.volumes = volumes
+        latest += 1
+        let number = latest
         if isDemo {
             if archives == nil { (archives, reports) = DemoSource.archives }
             places = Dictionary((archives ?? []).map { ($0.id, $0.path) }) { first, _ in first }
             return
         }
-        (archives, places) = await inBackground { _ in
+        let found = await inBackground { _ in
             let archives = Self.makeChecker().archives()
             let places = archives
                 .compactMap { archive in archive.currentPath(volumes: volumes).map { (archive.id, $0) } }
             return (archives, Dictionary(places) { first, _ in first })
         }
+        // Looking for a slow drive can take longer than changing the list.
+        if number == latest { (archives, places) = found }
     }
 
     func chooseFolder() {
@@ -90,6 +96,7 @@ final class ArchivesModel {
         ticker?.cancel()
         self.checker = nil
         self.work = nil
+        latest += 1
         switch result {
         // Something that was stopped says nothing, so what was known before stays.
         case let .success((id, report)): if report?.wasCancelled != true { reports[id] = report }
@@ -106,6 +113,7 @@ final class ArchivesModel {
     func forget(_ archive: Archive) async {
         guard work == nil, !isDemo else { return }
         work = .forgetting
+        latest += 1
         await inBackground { _ in Self.makeChecker().forget(archive) }
         work = nil
         reports[archive.id] = nil

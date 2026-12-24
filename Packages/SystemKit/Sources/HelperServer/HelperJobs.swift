@@ -33,7 +33,7 @@ public struct HelperJobs: Sendable {
             ))
         case let .measure(paths):
             guard paths.count <= 5000 else { throw HelperError("Too many folders at once.") }
-            return try encoder.encode(paths.map(Self.measure))
+            return try encoder.encode(paths.map { FolderSize.measure($0, refusesLinks: true) })
         case let .deleteSnapshot(id):
             let list = try LocalSnapshots.parse(output("/usr/sbin/diskutil", LocalSnapshots.listArguments, timeout: 60))
             guard list?.contains(where: { $0.id == id }) == true
@@ -71,6 +71,7 @@ public struct HelperJobs: Sendable {
             throw HelperError("This one can't be changed.")
         }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: daemonFolder)) ?? []
+        var found: [String] = []
         for name in names.sorted() where name.hasSuffix(".plist") {
             let path = daemonFolder + "/" + name
             var info = stat()
@@ -81,9 +82,12 @@ public struct HelperJobs: Sendable {
                   let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
                   list["Label"] as? String == label
             else { continue }
-            return path
+            found.append(path)
         }
-        throw HelperError("There is no startup item with that name.")
+        guard found.count < 2
+        else { throw HelperError("Several files use that name, so it isn't clear which one is meant.") }
+        guard let path = found.first else { throw HelperError("There is no startup item with that name.") }
+        return path
     }
 
     static func isValid(label: String) -> Bool {
@@ -94,14 +98,6 @@ public struct HelperJobs: Sendable {
     }
 
     // MARK: Checks
-
-    /// A link along the way could lead root somewhere the user never saw.
-    static func measure(_ path: String) -> FolderSize {
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
-        guard descriptor >= 0 else { return FolderSize(path: path, unreadable: 1) }
-        defer { close(descriptor) }
-        return FolderSize.measure(path)
-    }
 
     static func isMountPoint(_ path: String) -> Bool {
         var info = statfs()

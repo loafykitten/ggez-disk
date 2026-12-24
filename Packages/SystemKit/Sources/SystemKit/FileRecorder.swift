@@ -236,10 +236,23 @@ public struct RecordingResult: Sendable, Hashable {
 
 /// Notes which files change, anywhere on the Mac, using the same notices Spotlight and backups use.
 public final class FileRecorder: Sendable {
+    private struct FileKey: Hashable {
+        var drive: Substring
+        var id: UInt64
+
+        init(path: String, id: UInt64) {
+            // "/Volumes/Name/…" is on the drive "Name". Everything else is on the startup drive.
+            let parts = path.split(separator: "/", maxSplits: 2)
+            drive = parts.count > 2 && parts[0] == "Volumes" ? parts[1] : ""
+            self.id = id
+        }
+    }
+
     private struct Notes {
         var paths: [String: UInt32] = [:]
         /// Files that came into being, by ID, because they often get their final name later.
-        var created: Set<UInt64> = []
+        /// With the drive, because every drive counts its files from the start.
+        var created: Set<FileKey> = []
         var isIncomplete = false
     }
 
@@ -306,7 +319,7 @@ public final class FileRecorder: Sendable {
                 }
                 notes.paths[path, default: 0] |= flags
                 let isNew = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemCloned) != 0
-                if isNew, let id = file.id { notes.created.insert(id) }
+                if isNew, let id = file.id { notes.created.insert(FileKey(path: path, id: id)) }
             }
         }
     }
@@ -358,11 +371,12 @@ public final class FileRecorder: Sendable {
             // Unpacked files get the dates they were packed with, and then macOS moves the date they were
             // made back to exactly that. Notices alone don't prove it: macOS can repeat older ones.
             let touched = Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9
-            let start = started.timeIntervalSince1970
-            let isUnpacked = notes.created.contains(info.st_ino) && touched >= start - 1
+            // Older formats only know whole seconds.
+            let start = started.timeIntervalSince1970 - (info.st_birthtimespec.tv_nsec == 0 ? 1 : 0)
+            let isUnpacked = notes.created.contains(FileKey(path: path, id: info.st_ino)) && touched >= start
                 && info.st_mtimespec.tv_sec == info.st_birthtimespec.tv_sec
                 && info.st_mtimespec.tv_nsec == info.st_birthtimespec.tv_nsec
-            if born >= start - 1 || isUnpacked {
+            if born >= start || isUnpacked {
                 new.append(file)
             } else if flags & written != 0 {
                 changed.append(file)

@@ -97,6 +97,10 @@ struct CommandTests {
         #expect(output.text == "$HOME; hi\n")
         #expect(!Command.runBlocking("/usr/bin/false", []).isSuccess)
         #expect(!Command.runBlocking("/no/such/tool", []).isSuccess)
+        #expect(Command.runBlocking("/bin/sh", ["-c", "exit 7"]).status == 7)
+        #expect(Command.runBlocking("/bin/sh", ["-c", "kill -9 $$"]).status == -9)
+        #expect(Command.runBlocking("/bin/sh", ["-c", "echo no >&2; pwd; echo $PATH"]).errors == "no\n")
+        #expect(Command.runBlocking("/bin/sh", ["-c", "pwd; env | wc -l"]).text.hasPrefix("/\n"))
     }
 
     @Test func `stops a tool that closed its output and hangs`() {
@@ -111,6 +115,12 @@ struct CommandTests {
         let output = Command.runBlocking("/bin/sleep", ["30"], timeout: 0.3)
         #expect(output.didTimeOut)
         #expect(Date.now.timeIntervalSince(started) < 5)
+    }
+
+    @Test func `asks launchd without guessing`() {
+        #expect(LaunchControl.isLoaded("gui/\(getuid())/com.example.not.there") == false)
+        #expect(LaunchControl.isLoaded("gui/\(getuid())/com.apple.Finder") == true)
+        #expect(LaunchControl.isLoaded("nonsense") == nil)
     }
 
     /// More than there are threads to go around, each needing its output read.

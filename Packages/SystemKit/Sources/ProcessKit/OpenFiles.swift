@@ -46,7 +46,10 @@ public enum OpenFiles {
     /// Everything that is open on the drive mounted at `mount`.
     public static func on(_ mount: String) -> Inspection<OpenFile> {
         var info = stat()
-        guard stat(mount, &info) == 0 else { return Inspection(items: [], processes: [], hiddenProcesses: 0) }
+        guard stat(mount, &info) == 0 else {
+            // Not being able to look isn't the same as finding nothing.
+            return Inspection(items: [], processes: [], hiddenProcesses: ProcessList.identifiers().count)
+        }
         let device = info.st_dev
         // Covers programs and libraries loaded from the drive too, which have no descriptor.
         let users = Set(processes(using: mount))

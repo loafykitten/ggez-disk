@@ -125,11 +125,13 @@ final class UsingModel {
             )
             try await system.actions.eject(volume.mountPath, expected: identity)
             ejected = volume.name
-            drive = nil
-            holders[.drive] = nil
+            if drive == volume.mountPath {
+                drive = nil
+                holders[.drive] = nil
+            }
         } catch {
-            message = error.message
-            namedBlocker = error.blocker
+            message = "\(volume.name): \(error.message)"
+            if drive == volume.mountPath { namedBlocker = error.blocker }
             await load()
         }
     }
@@ -226,9 +228,20 @@ struct UsingView: View {
         .task(id: LoadKey(question: using.question, drive: using.drive, hasHelper: model.system.helper.isReady)) {
             await using.load()
         }
-        .onChange(of: drives.map(\.mountPath), initial: true) { _, mounts in
+        .onChange(
+            of: DriveKey(mounts: drives.map(\.mountPath), isEjecting: using.isEjecting),
+            initial: true
+        ) { _, key in
+            // While a drive is being ejected, the page stays with it.
+            guard !key.isEjecting else { return }
+            let mounts = key.mounts
             if using.drive == nil || !mounts.contains(using.drive ?? "") { using.choose(mounts.first) }
         }
+    }
+
+    private struct DriveKey: Hashable {
+        var mounts: [String]
+        var isEjecting: Bool
     }
 
     private struct LoadKey: Hashable {
@@ -580,7 +593,9 @@ private struct PortRowView: View {
         }
         .padding(.vertical, 5)
         .task(id: process) {
-            if let process { details = await model.system.source.details(of: process) }
+            guard let process else { return }
+            let found = await model.system.source.details(of: process)
+            if !Task.isCancelled { details = found }
         }
     }
 

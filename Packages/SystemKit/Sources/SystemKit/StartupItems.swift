@@ -36,8 +36,9 @@ public struct StartupItem: Codable, Sendable, Hashable, Identifiable {
     public var runs: Int?
     public var lastExit: Int32?
 
+    /// The file is part of it: two files can use the same label, although only one of them counts.
     public var id: String {
-        scope.rawValue + ":" + label
+        scope.rawValue + ":" + label + ":" + file
     }
 
     public var isFromApple: Bool {
@@ -157,7 +158,7 @@ public enum StartupItems {
             folders.append((app + "/Contents/Library/LaunchAgents", .user))
             folders.append((app + "/Contents/Library/LaunchDaemons", .system))
         }
-        var result: [StartupItem] = [], seen: Set<String> = []
+        var result: [StartupItem] = []
         for (folder, scope) in folders {
             let names = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
             for name in names.sorted() where name.hasSuffix(".plist") {
@@ -166,9 +167,7 @@ public enum StartupItems {
                       let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
                 else { continue }
                 let added = (try? FileManager.default.attributesOfItem(atPath: path))?[.creationDate] as? Date
-                guard let item = StartupItem(list, file: path, scope: scope, added: added),
-                      seen.insert(item.id).inserted
-                else { continue }
+                guard let item = StartupItem(list, file: path, scope: scope, added: added) else { continue }
                 result.append(item)
             }
         }

@@ -73,8 +73,6 @@ private struct Overlay {
         var kind: ScanSummary.Kind
     }
 
-    private static let unreadable: Int64 = -1
-
     let scans: Int
     private(set) var parents: [Int] = []
     private(set) var names: [String] = []
@@ -82,6 +80,8 @@ private struct Overlay {
     /// One row of `scans` numbers per place. Things too small to be noted count as nothing.
     private var shown: [Int64] = []
     private var full: [Int64] = []
+    /// Listed only in part or not at all. What was found in it still counts in the folders above.
+    private var isUnreadable: [Bool] = []
     private var places: [Key: Int] = [:]
 
     init(scans: Int) {
@@ -105,11 +105,12 @@ private struct Overlay {
                 kinds.append(key.kind)
                 shown.append(contentsOf: repeatElement(0, count: scans))
                 full.append(contentsOf: repeatElement(0, count: scans))
+                isUnreadable.append(contentsOf: repeatElement(false, count: scans))
             }
             mine.append(place)
-            let isUnreadable = summary.unreadable.contains(Int32(index))
-            shown[place * scans + scan] = isUnreadable ? Self.unreadable : summary.sizes[index]
-            full[place * scans + scan] = isUnreadable ? Self.unreadable : summary.fullSizes[index]
+            isUnreadable[place * scans + scan] = summary.unreadable.contains(Int32(index))
+            shown[place * scans + scan] = summary.sizes[index]
+            full[place * scans + scan] = summary.fullSizes[index]
         }
     }
 
@@ -123,17 +124,15 @@ private struct Overlay {
                 isInside[place] = true
                 continue
             }
-            guard (0 ..< scans).contains(where: { shown[row + $0] == Self.unreadable }) else { continue }
+            guard (0 ..< scans).contains(where: { isUnreadable[row + $0] }) else { continue }
             isInside[place] = true
             for scan in 0 ..< scans {
-                let size = max(0, shown[row + scan]), whole = max(0, full[row + scan])
+                let size = shown[row + scan], whole = full[row + scan]
                 var above = parent
                 while above >= 0 {
                     let index = above * scans + scan
-                    if shown[index] != Self.unreadable {
-                        shown[index] = max(0, shown[index] - size)
-                        full[index] = max(0, full[index] - whole)
-                    }
+                    shown[index] = max(0, shown[index] - size)
+                    full[index] = max(0, full[index] - whole)
                     above = parents[above]
                 }
             }
@@ -144,7 +143,7 @@ private struct Overlay {
     private func isKnown(_ place: Int, _ scan: Int) -> Bool {
         var current = place
         while current >= 0 {
-            if shown[current * scans + scan] == Self.unreadable { return false }
+            if isUnreadable[current * scans + scan] { return false }
             current = parents[current]
         }
         return true

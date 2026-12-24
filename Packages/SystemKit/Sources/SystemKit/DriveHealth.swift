@@ -230,10 +230,16 @@ public enum DriveHealth {
         guard output.isSuccess,
               let info = (try? PropertyListSerialization.propertyList(from: output.data, format: nil)) as? [String: Any]
         else { return nil }
-        let names = (info["Destinations"] as? [[String: Any]])?.compactMap { $0["Name"] as? String } ?? []
+        // Without any, the list isn't there. If it's there but looks different, nobody knows.
+        guard info["Destinations"] == nil || info["Destinations"] is [[String: Any]] else { return nil }
+        let names = (info["Destinations"] as? [[String: Any]])?
+            .map { $0["Name"] as? String ?? "a drive without a name" } ?? []
         let settings = FileManager.default.contents(atPath: "/Library/Preferences/com.apple.TimeMachine.plist")
+            .flatMap {
+                (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
+            }
         return BackupState(
-            destinations: names, lastBackup: settings.map(list).flatMap(lastBackup), isDateKnown: settings != nil
+            destinations: names, lastBackup: settings.flatMap(lastBackup), isDateKnown: settings != nil
         )
     }
 

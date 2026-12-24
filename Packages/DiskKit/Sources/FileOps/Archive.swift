@@ -180,8 +180,12 @@ public final class ArchiveChecker: Sendable {
             try FileManager.default.createDirectory(
                 at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
             )
-            try data.write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            // Everything that can fail comes before the new file takes the old one's place.
+            let draft = folder.appending(path: ".draft-" + UUID().uuidString)
+            defer { unlink(draft.path) }
+            try data.write(to: draft)
+            guard chmod(draft.path, 0o600) == 0,
+                  rename(draft.path, file.path) == 0 else { throw OperationError.from(errno: errno) }
         } catch {
             throw .unsupported("The checksums couldn't be saved.")
         }
@@ -197,7 +201,9 @@ public final class ArchiveChecker: Sendable {
         guard let packed = try? Data(contentsOf: recordsFile(archive)) as NSData,
               let data = try? packed.decompressed(using: .lzfse) as Data
         else { return nil }
-        return try? PropertyListDecoder().decode([Record].self, from: data)
+        guard let records = try? PropertyListDecoder().decode([Record].self, from: data) else { return nil }
+        // Early versions could give two files the same name. Then one of them would never be missed.
+        return Set(records.map { Array($0.path.utf8) }).count == records.count ? records : nil
     }
 
     // MARK: Remembering
@@ -257,7 +263,8 @@ public final class ArchiveChecker: Sendable {
 
     /// Compares the folder at `path` with what was remembered.
     public func check(_ archive: Archive, at path: String) throws(OperationError) -> ArchiveReport {
-        guard let records = records(of: archive) else { throw .unsupported("The saved checksums are damaged.") }
+        guard let records = records(of: archive)
+        else { throw .unsupported("The saved checksums can't be relied on. Remember the folder again.") }
         let (files, unreadable) = try list(path)
         // By bytes: Swift takes two spellings of an accent for the same name, but not every drive does.
         let current = Dictionary(files.map { (Array($0.path.utf8), $0) }) { first, _ in first }

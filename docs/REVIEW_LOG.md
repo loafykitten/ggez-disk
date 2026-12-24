@@ -164,3 +164,21 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 | **App** | Input ignored while loading, results out of order, endless spinner in Apps, repeated IDs in Permissions | **Fixed** |
 | | "Far-reaching" counts denied permissions | **Rejected** for the badge, which leaves them out. The sorting did count them, which is fixed |
 | | Icons are looked up on the main thread | **Left for the performance sweep** |
+
+### Astra, re-check (`eab9784`): 14 findings, most of them gaps in the fixes above
+
+| Finding | Outcome |
+|---|---|
+| Two startup files with one label in the same folder were merged before anyone could notice | **Fixed.** Both are shown, neither can be switched, and the helper refuses too |
+| Root measured by path after checking the path | **Fixed.** Every folder is opened from the one above it |
+| Checksums saved by the first version could still hide a missing file | **Fixed.** Ambiguous ones aren't trusted |
+| A failure after publishing removed the new checksums | **Fixed.** Publishing is the last step |
+| Of an app that's open twice, the wrong copy could be asked to quit | **Fixed.** Only the copy that owns the process, or none |
+| "Not loaded" and "launchd didn't answer" were the same | **Fixed** |
+| Partly read folders looked like growth; files made just before a recording, and equal file numbers on two drives, counted as new | **Fixed** |
+| Slow reloads brought back forgotten archives and deleted snapshots; ejecting results could land on another drive | **Fixed** |
+| Quitting while a recording was being put together | **Fixed.** Asks first |
+| A timed-out tool's number could belong to another program by then | **Fixed.** Tools are started and collected by our own code |
+| Malformed Time Machine answers taken for "not set up" | **Fixed** |
+| Over Time offers a folder that was made again in the same place | **Rejected.** A cache that keeps being made again is what the list is for, and the Basket acts on the item that's there now, by its ID |
+| A device number could be reused between checking and ejecting | **Accepted.** The gap is a few milliseconds, `diskutil` has no way to close it, and ejecting loses nothing |

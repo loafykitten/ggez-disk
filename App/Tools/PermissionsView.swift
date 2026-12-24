@@ -12,7 +12,7 @@ final class PermissionsModel {
     }
 
     /// An app or tool that asked for something.
-    struct Client: Identifiable, Hashable {
+    nonisolated struct Client: Identifiable, Hashable {
         var id: String
         var name: String
         var path: String?
@@ -61,12 +61,17 @@ final class PermissionsModel {
         case let .success(grants):
             problem = nil
             let isDemo = system.source is DemoSource
-            // An app with many permissions is looked up once.
-            var clients: [String: Client] = [:]
-            entries = grants.map { grant in
-                let client = clients[grant.client] ?? Self.client(grant, isDemo: isDemo)
-                clients[grant.client] = client
-                return Entry(client: client, grant: grant, service: Permissions.service(grant.service))
+            let clients = await inBackground { _ in
+                // An app with many permissions is looked up once.
+                Dictionary(grouping: grants, by: \.client).compactMapValues { $0.first.map { Self.client(
+                    $0,
+                    isDemo: isDemo
+                ) } }
+            }
+            guard number == latest else { return }
+            entries = grants.compactMap { grant in
+                clients[grant.client]
+                    .map { Entry(client: $0, grant: grant, service: Permissions.service(grant.service)) }
             }
         case let .failure(problem):
             self.problem = problem
@@ -78,7 +83,7 @@ final class PermissionsModel {
         Set(entries.filter { $0.service.isPowerful && $0.grant.answer != .denied }.map(\.service)).count
     }
 
-    private static func client(_ grant: PermissionGrant, isDemo: Bool) -> Client {
+    private nonisolated static func client(_ grant: PermissionGrant, isDemo: Bool) -> Client {
         if grant.isPath {
             return Client(
                 id: grant.client, name: (grant.client as NSString).lastPathComponent, path: grant.client,
@@ -93,7 +98,8 @@ final class PermissionsModel {
                 isGone: grant.client == "com.example.oldrecorder"
             )
         }
-        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: grant.client)
+        let url = (LSCopyApplicationURLsForBundleIdentifier(grant.client as CFString, nil)?
+            .takeRetainedValue() as? [URL])?.first
         let path = url?.path(percentEncoded: false)
         return Client(
             id: grant.client,

@@ -91,6 +91,17 @@ struct GrowthHistoryTests {
         #expect(result.items.map(\.path) == [["a", "c"]])
     }
 
+    /// Listed only in part, with all of its size known all the same.
+    @Test func aPartlyReadFolderStillCounts() {
+        var scans = [["a": 510, "a/b": 500], ["a": 510, "a/b": 500], ["a": 510, "a/b": 500]].map(summary)
+        scans[1].unreadable = [2]
+        let result = GrowthHistory(scans.enumerated().map { (
+            Date(timeIntervalSince1970: Double($0.offset) * 86400),
+            $0.element
+        ) })
+        #expect(result.items.isEmpty)
+    }
+
     @Test func needsEnoughScansAndEnoughSize() {
         #expect(history([["a": 3000], ["a": 0]]).items.isEmpty)
         #expect(history([["a": 90], ["a": 0], ["a": 90]]).items.isEmpty)

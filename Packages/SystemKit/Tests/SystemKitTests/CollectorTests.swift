@@ -90,6 +90,11 @@ struct StartupItemTests {
         #expect(items[2].staysRunning)
         #expect(!items[2].canSwitch)
         #expect(items[2].target(user: 501) == "system/com.example.c")
+        // A second file with the same label is shown too, as a different item.
+        try home.write("Library/LaunchAgents/z.plist", plist(["Label": "com.example.a", "Program": "/opt/other"]))
+        let twice = StartupItems.fromFiles(home: home.path, apps: []).filter { $0.label == "com.example.a" }
+        #expect(twice.count == 2)
+        #expect(Set(twice.map(\.id)).count == 2)
     }
 
     @Test func `reads launchctl`() {

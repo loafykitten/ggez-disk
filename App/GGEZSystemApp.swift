@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let isMoving = basket?.isBusy == true, isReading = system?.archives.work != nil
-        let isRecording = system?.recorder.isRecording == true
+        let isRecording = system.map { $0.recorder.phase != .idle } == true
         guard isMoving || isReading || isRecording else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = isMoving || isReading ? "GGEZ System is still working" : "A recording is still running"

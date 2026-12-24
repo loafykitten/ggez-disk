@@ -73,12 +73,17 @@ public struct SystemActions: Sendable {
     /// crash, so it's the app that gets asked, if it's open.
     @MainActor
     public static func quitTarget(for processes: [RunningProcess]) -> QuitTarget? {
-        if let path = processes.first?.appPath, processes.allSatisfy({ $0.appPath == path }),
-           let app = NSWorkspace.shared.runningApplications
-           .first(where: { $0.bundleURL?.path == path && $0.activationPolicy != .prohibited }),
-           let main = ProcessList.process(app.processIdentifier)
-        {
-            return canQuit(main) ? QuitTarget(processes: [main], isApp: true, name: main.displayName) : nil
+        if let path = processes.first?.appPath, processes.allSatisfy({ $0.appPath == path }) {
+            let copies = NSWorkspace.shared.runningApplications
+                .filter { $0.bundleURL?.path == path && $0.activationPolicy != .prohibited }.map(\.processIdentifier)
+            if !copies.isEmpty {
+                // An app can be open twice. It has to be the copy these belong to.
+                let owners = Set(processes.map { owner(of: $0, among: copies) })
+                guard owners.count == 1, let pid = owners.first ?? nil, let main = ProcessList.process(pid),
+                      canQuit(main)
+                else { return nil }
+                return QuitTarget(processes: [main], isApp: true, name: main.displayName)
+            }
         }
         // Whoever started the others ends them too.
         let able = processes.filter(canQuit), ids = Set(able.map(\.pid))
@@ -87,6 +92,18 @@ public struct SystemActions: Sendable {
         guard !chosen.isEmpty else { return nil }
         let names = Array(Set(chosen.map(\.name))).sorted()
         return QuitTarget(processes: chosen, isApp: false, name: names.formatted(.list(type: .and)))
+    }
+
+    /// The copy of the app that a process is, or was started by. If there's only one, it's that one:
+    /// macOS starts many helpers itself.
+    private static func owner(of process: RunningProcess, among copies: [Int32]) -> Int32? {
+        var current: RunningProcess? = process, steps = 0
+        while let candidate = current, steps < 20 {
+            if copies.contains(candidate.pid) { return candidate.pid }
+            current = candidate.parent > 1 ? ProcessList.process(candidate.parent) : nil
+            steps += 1
+        }
+        return copies.count == 1 ? copies[0] : nil
     }
 
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.

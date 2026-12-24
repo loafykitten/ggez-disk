@@ -2,6 +2,7 @@ import Foundation
 @testable import HelperKit
 @testable import HelperServer
 @testable import ProcessKit
+import Synchronization
 import Testing
 
 struct HelperTests {
@@ -125,8 +126,11 @@ struct HelperTests {
             withDestinationPath: folder.path + "/real"
         )
         let base = try #require(realpath(folder.path, nil).map { String(cString: $0) })
-        #expect(HelperJobs.measure(base + "/real/inside").allocated >= 100_000)
-        #expect(HelperJobs.measure(base + "/link/inside") == FolderSize(path: base + "/link/inside", unreadable: 1))
+        #expect(FolderSize.measure(base + "/real/inside", refusesLinks: true).allocated >= 100_000)
+        #expect(FolderSize.measure(base + "/link/inside", refusesLinks: true) == FolderSize(
+            path: base + "/link/inside",
+            unreadable: 1
+        ))
     }
 
     @Test func `nothing is recorded for an app that's gone`() async throws {
@@ -157,6 +161,33 @@ struct HelperTests {
                 .isSuccess == (name == "closed"))
         }
         #expect(CodeIdentity.requirement(identifier: "a", team: "ABCDE12345")?.hasSuffix(rule) == true)
+    }
+
+    @Test func `measuring stays with the folder it opened`() throws {
+        let folder = try TemporaryFolder()
+        for index in 0 ..< 40 {
+            try folder.write("a/\(index)/file", Data(repeating: 1, count: 5000))
+        }
+        try folder.write("elsewhere/big", Data(repeating: 1, count: 3_000_000))
+        let path = folder.path, count = Mutex(0)
+        // Swapped for a link while it's being walked. The check for cancelling comes at the right moment.
+        let size = FolderSize.measure(path + "/a") {
+            if count.withLock({ $0 += 1; return $0 }) == 1 {
+                rename(path + "/a", path + "/moved")
+                symlink(path + "/elsewhere", path + "/a")
+            }
+            return false
+        }
+        #expect(size.items == 81)
+        #expect(size.allocated < 1_000_000)
+        #expect(size.unreadable == 0)
+        // Deeper than it follows, but it says so and comes back.
+        var deep = path + "/deep"
+        for _ in 0 ..< 220 {
+            deep += "/d"
+        }
+        try? FileManager.default.createDirectory(atPath: deep, withIntermediateDirectories: true)
+        #expect(FolderSize.measure(path + "/deep").unreadable == 1)
     }
 
     @Test func `records until it's stopped`() throws {

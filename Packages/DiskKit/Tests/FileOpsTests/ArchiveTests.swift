@@ -98,6 +98,20 @@ struct ArchiveTests {
         #expect(report.problems.map(\.kind) == [.missing])
     }
 
+    /// What the first version saved when two names collided.
+    @Test func ambiguousOldChecksumsAreNotTrusted() throws {
+        let setup = try Setup()
+        let archive = try setup.checker.remember(setup.data)
+        var records = try #require(setup.checker.records(of: archive))
+        records.append(records[0])
+        let encoder = PropertyListEncoder()
+        let packed = try (encoder.encode(records) as NSData).compressed(using: .lzfse) as Data
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: setup.base.path + "/saved")
+            .first { $0.hasSuffix(".files") })
+        try packed.write(to: setup.base.appending(path: "saved/" + name))
+        #expect(throws: OperationError.self) { try setup.checker.check(archive, at: setup.data) }
+    }
+
     @Test func aHalfFinishedRenewalKeepsTheOldChecksums() throws {
         let setup = try Setup()
         let archive = try setup.checker.remember(setup.data)
