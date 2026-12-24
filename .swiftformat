@@ -1,0 +1,5 @@
+--swiftversion 6.2
+--maxwidth 120
+--wraparguments before-first
+--wrapcollections before-first
+--exclude .build,Packages/DiskKit/.build
