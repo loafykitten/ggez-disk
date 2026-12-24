@@ -253,8 +253,10 @@ extension FileOperations {
 
     // MARK: Metadata
 
-    /// Set by macOS itself on every file, so it can't be copied or compared.
-    private static let ignoredAttributes: Set<String> = ["com.apple.provenance"]
+    /// macOS manages these itself: where a file came from, and which apps the user let open it.
+    private static let ignoredAttributes: Set<String> = ["com.apple.provenance", "com.apple.macl"]
+    /// The "downloaded from the internet" mark: "flags;date;app;ID".
+    private static let quarantine = "com.apple.quarantine"
 
     private func copyMetadata(
         from: Descriptor, to: Descriptor, name: String, keepsPermissions: Bool
@@ -300,12 +302,15 @@ extension FileOperations {
         for part in names.prefix(length).split(separator: 0) {
             let name = String(decoding: part.map(UInt8.init(bitPattern:)), as: UTF8.self)
             if Self.ignoredAttributes.contains(name) { continue }
-            result[name] = try hash(attribute: name, of: file)
+            // Every copy's mark gets a new date, so only its origin can be compared. It still has to be there.
+            result[name] = try hash(attribute: name, of: file, skippingFields: name == Self.quarantine ? 2 : 0)
         }
         return result
     }
 
-    private func hash(attribute name: String, of file: Descriptor) throws(OperationError) -> SHA256.Digest {
+    private func hash(
+        attribute name: String, of file: Descriptor, skippingFields skipped: Int = 0
+    ) throws(OperationError) -> SHA256.Digest {
         let size = fgetxattr(file.raw, name, nil, 0, 0, 0)
         guard size >= 0 else { throw .from(errno: errno) }
         // Resource forks can be huge, and are the only kind that can be read in pieces.
@@ -317,7 +322,12 @@ extension FileOperations {
             if isCancelled { throw .cancelled }
             let read = fgetxattr(file.raw, name, &buffer, buffer.count, UInt32(offset), 0)
             guard read > 0 else { throw .changed }
-            hash.update(data: buffer[..<read])
+            let fields = buffer[..<read].split(
+                separator: UInt8(ascii: ";"),
+                maxSplits: skipped,
+                omittingEmptySubsequences: false
+            )
+            hash.update(data: skipped > 0 && fields.count > skipped ? fields[skipped] : buffer[..<read])
             offset += read
         }
         return hash.finalize()

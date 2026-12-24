@@ -224,6 +224,22 @@ extension OperationTests {
             #expect(source.read("folder/late.txt") == "new work")
         }
 
+        /// macOS puts a new date on the "downloaded from the internet" mark of every copy.
+        @Test func downloadedFilesCanBeMoved() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            let path = try source.write("folder/save.zks", "one")
+            let mark = Array("0081;5f5e1000;Safari;1EBB0602-9412-4A9E-8B7F-70A41177132F".utf8)
+            #expect(setxattr(path, "com.apple.quarantine", mark, mark.count, 0, 0) == 0)
+            chmod(path, 0o444)
+            let outcome = try move(source.item("folder"), to: target.root, source.operations())
+            source.clean(outcome)
+            guard case .moved = outcome else { throw Failure("\(outcome)") }
+            var value = [UInt8](repeating: 0, count: 200)
+            let length = getxattr(target.path("folder/save.zks"), "com.apple.quarantine", &value, 200, 0, 0)
+            #expect(length > 0) // The mark itself must survive, or macOS stops warning about the file.
+            #expect(String(decoding: value.prefix(max(0, length)), as: UTF8.self).hasSuffix("70A41177132F"))
+        }
+
         @Test func bothLinksToAFileCanBeMoved() throws {
             let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
             try source.write("a.txt", "one")

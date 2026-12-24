@@ -34,6 +34,13 @@ APP=".build/DerivedData/Build/Products/$CONFIG/GGEZ Disk.app"
 echo "built: $APP"
 if ((INSTALL)); then
   mkdir -p "$HOME/Applications"
-  ditto "$APP" "$HOME/Applications/GGEZ Disk.app"
+  # Swapped in whole, so a copy that's open right now keeps working until it's quit.
+  target="$HOME/Applications/GGEZ Disk.app" previous=".build/previous/$(date +%s)"
+  ditto "$APP" "$target.new"
+  if [[ -e "$target" ]]; then
+    mkdir -p "$previous"
+    mv "$target" "$previous/"
+  fi
+  mv "$target.new" "$target"
   echo "installed: $HOME/Applications/GGEZ Disk.app"
 fi

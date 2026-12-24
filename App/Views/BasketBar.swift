@@ -260,6 +260,12 @@ private struct MoveSheet: View {
     @Environment(AppModel.self) private var model
     let plan: MovePlan
 
+    /// What comes back at best, if that's much less than what has to be copied.
+    private var lowGain: Int64? {
+        let freed = model.basket.estimate.atMost
+        return plan.copiedCount > 0 && Double(freed) < Double(plan.bytesToCopy) * 0.7 ? freed : nil
+    }
+
     var body: some View {
         let title = plan.items.count == 1 ? "“\(plan.items[0].item.name)”" : plan.items.count.counted("item")
         let folder = PathMapper.system.finderPath(plan.destination)
@@ -273,6 +279,14 @@ private struct MoveSheet: View {
                 Text(plan.copiedCount > 0
                     ? "\(plan.renamedCount.counted("item is", "items are")) already on that drive, so moving them frees no space."
                     : "This is on the same drive, so moving doesn't free any space.")
+            }
+            if let freed = lowGain {
+                Label(
+                    "This only frees \(freed.formattedSize) here, because most of it shares storage with copies "
+                        + "elsewhere on the drive. The copy will still take up \(plan.bytesToCopy.formattedSize).",
+                    systemImage: "exclamationmark.triangle"
+                )
+                .foregroundStyle(.orange)
             }
             ForEach(plan.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
