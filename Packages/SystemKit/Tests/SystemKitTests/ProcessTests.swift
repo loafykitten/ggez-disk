@@ -109,7 +109,11 @@ struct CommandTests {
     /// More than there are threads to go around, each needing its output read.
     @Test func `many at once don't wait for each other`() async {
         let count = await withTaskGroup(of: Bool.self) { group in
-            for _ in 0 ..< 150 { group.addTask { await Command.run("/bin/sh", ["-c", "sleep 0.1; echo ok"]).text == "ok\n" } }
+            for _ in 0 ..<
+                150
+            {
+                group.addTask { await Command.run("/bin/sh", ["-c", "sleep 0.1; echo ok"]).text == "ok\n" }
+            }
             return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
         #expect(count == 150)

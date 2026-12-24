@@ -1,6 +1,6 @@
 # GGEZ System: plan
 
-**Status:** approved 2026-12-24. Built on `feat/system`.
+**Status:** approved 2026-12-24. Built on `feat/system`; T0 to T9 are done.
 
 GGEZ Disk becomes **GGEZ System**: ask your Mac a question, get a straight answer. The disk tools stay whole and become one part of it. The design rules of [GGEZ_DISK_PLAN.md](GGEZ_DISK_PLAN.md) still hold; this document covers what's added and the few places where they change.
 
@@ -175,3 +175,7 @@ App/Tools/                one folder of views and models per tool
 | `diskutil info -plist disk0` includes wear, spare, errors and data written | No driver code needed |
 | The release build has `get-task-allow` | Must go before the helper trusts the app |
 | No Time Machine disk is set up | "No backup" has to be a proper state |
+| The installed helper is started by macOS when the app connects, and ends 30 seconds after the app is closed | No permanent cost |
+| `fs_usage` prints relative names, and cuts long ones at the front | Files are matched by the end of their path |
+| Most Intel-only parts inside native apps are spare copies next to native ones | They're filtered, or nearly every app would look broken |
+| The app itself has no Full Disk Access yet | Permissions, and the date of the last backup, stay empty until it's granted |

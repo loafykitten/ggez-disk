@@ -1,3 +1,4 @@
+import HelperKit
 import Observation
 import SwiftUI
 import SystemActions
@@ -42,7 +43,7 @@ final class StartupModel {
     }
 
     func canSwitch(_ item: StartupItem) -> Bool {
-        item.canSwitch && (item.scope != .system || system.helper.isReady)
+        item.canSwitch && item.label != Helper.label && (item.scope != .system || system.helper.isReady)
     }
 
     /// From Apple's list, those that aren't already there as a file.
@@ -167,6 +168,7 @@ private struct StartupRow: View {
                     }
                     Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 if model.changing.contains(item.id) {
                     ProgressView().controlSize(.small)
@@ -231,6 +233,7 @@ private struct StartupRow: View {
     }
 
     private var switchHelp: String {
+        if item.label == Helper.label { return "GGEZ System's own helper. Remove it under GGEZ System › Helper…" }
         if item.isFromApple { return "Part of macOS" }
         if !item.canSwitch { return "Belongs to an app. Switch it there or in System Settings." }
         return model.canSwitch(item) ? "Whether macOS starts it" : "Needs the helper"
@@ -248,6 +251,7 @@ private struct BackgroundRow: View {
                 Text([item.developer, kind].compactMap(\.self).joined(separator: ", ")).font(.callout)
                     .foregroundStyle(.secondary).lineLimit(1)
             }
+            .layoutPriority(1)
             Spacer(minLength: 8)
             if item.isBlocked { Tag(text: "Turned off by you", symbol: "nosign") }
             if let use = item

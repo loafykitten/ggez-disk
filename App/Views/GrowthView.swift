@@ -130,7 +130,7 @@ private struct SizeLine: View {
         }
         .chartXAxis(.hidden).chartYAxis(.hidden)
         .chartYScale(domain: .automatic(includesZero: true))
-        .chartXSelection(value: $picked)
+        .chartHover($picked)
         .overlay(alignment: .top) {
             if let near {
                 Text("\(near.date.formatted(.dateTime.day().month(.abbreviated))): \(near.size.formattedSize)")

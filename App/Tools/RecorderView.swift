@@ -244,7 +244,7 @@ private struct SpaceChart: View {
                         .symbolSize(70)
                 }
             }
-            .chartXSelection(value: $second)
+            .chartHover($second)
             .chartXScale(domain: 0 ... max(10, freeSpace.count - 1))
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 6)) { value in

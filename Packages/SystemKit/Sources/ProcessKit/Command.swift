@@ -56,9 +56,12 @@ public enum Command {
                 break
             }
             var polls = streams.map { pollfd(fd: $0.isDone ? -1 : $0.descriptor, events: Int16(POLLIN), revents: 0) }
-            let wait = Int32(clamping: left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000 + 1)
+            let wait = Int32(clamping: left.components.seconds * 1000 + left.components
+                .attoseconds / 1_000_000_000_000_000 + 1)
             guard poll(&polls, nfds_t(polls.count), wait) >= 0 || errno == EINTR else { break }
-            for index in streams.indices where polls[index].revents != 0 { streams[index].read() }
+            for index in streams.indices where polls[index].revents != 0 {
+                streams[index].read()
+            }
         }
         process.waitUntilExit()
         return Output(

@@ -1,4 +1,5 @@
 import AppKit
+import Charts
 import ProcessKit
 import SwiftUI
 import SystemActions
@@ -132,6 +133,7 @@ struct StatTile: View {
 
 /// A short remark about an item. Always a word, never only a colour.
 struct Tag: View {
+    @Environment(\.backgroundProminence) private var background
     let text: String
     var symbol: String?
     var tint: Color = .secondary
@@ -143,9 +145,34 @@ struct Tag: View {
         }
         .font(.caption.weight(.medium))
         .padding(.horizontal, 7).padding(.vertical, 2)
-        .foregroundStyle(tint == .secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(tint))
-        .background(tint.opacity(0.14), in: .capsule)
+        .foregroundStyle(style)
+        .background(background == .increased ? .white.opacity(0.22) : tint.opacity(0.14), in: .capsule)
         .fixedSize()
+    }
+
+    /// Colours can't be read on a selected row.
+    private var style: AnyShapeStyle {
+        if background == .increased { return AnyShapeStyle(.white) }
+        return tint == .secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(tint)
+    }
+}
+
+extension View {
+    /// Reports the place in a chart that the pointer is over.
+    func chartHover(_ value: Binding<(some Plottable)?>) -> some View {
+        chartOverlay { proxy in
+            GeometryReader { geometry in
+                Rectangle().fill(.clear).contentShape(.rect)
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(place):
+                            guard let frame = proxy.plotFrame else { return }
+                            value.wrappedValue = proxy.value(atX: place.x - geometry[frame].minX)
+                        case .ended: value.wrappedValue = nil
+                        }
+                    }
+            }
+        }
     }
 }
 

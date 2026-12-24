@@ -103,9 +103,11 @@ struct AppsView: View {
             if state.apps == nil {
                 Loading()
             } else {
-                HSplitView {
-                    list.frame(minWidth: 300, idealWidth: 380, maxWidth: 520)
-                    detail.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                // Not a split view: that moves its divider whenever the right side changes.
+                HStack(spacing: 0) {
+                    list.frame(width: 340)
+                    Divider()
+                    detail.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }

@@ -57,7 +57,8 @@ public struct SystemActions: Sendable {
     /// What ends a program politely. Shells at a prompt ignore the usual signal, and expect the one
     /// they'd get from a closed window.
     static func signal(for process: RunningProcess) -> Int32 {
-        ["zsh", "bash", "sh", "fish", "tcsh", "ksh", "dash"].contains((process.path as NSString).lastPathComponent) ? SIGHUP : SIGTERM
+        ["zsh", "bash", "sh", "fish", "tcsh", "ksh", "dash"]
+            .contains((process.path as NSString).lastPathComponent) ? SIGHUP : SIGTERM
     }
 
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.
@@ -92,7 +93,11 @@ public struct SystemActions: Sendable {
         // A folder on another computer isn't a drive. It's only disconnected.
         var info = statfs()
         let isLocal = statfs(mount, &info) != 0 || info.f_flags & UInt32(MNT_LOCAL) != 0
-        let output = await Command.run("/usr/sbin/diskutil", isLocal ? ["eject", mount] : ["unmount", mount], timeout: 60)
+        let output = await Command.run(
+            "/usr/sbin/diskutil",
+            isLocal ? ["eject", mount] : ["unmount", mount],
+            timeout: 60
+        )
         if output.isSuccess { return }
         throw Self.ejectProblem(output.text + output.errors, didTimeOut: output.didTimeOut)
     }

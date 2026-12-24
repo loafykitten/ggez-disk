@@ -314,7 +314,7 @@ private struct LoadChart: View {
                         .foregroundStyle(.tint).symbolSize(60)
                 }
             }
-            .chartXSelection(value: $selected)
+            .chartHover($selected)
             .chartXScale(domain: -89 ... 0)
             .chartYScale(domain: 0 ... (top ?? max(10, (points.map(\.value).max() ?? 0) * 1.15)))
             .chartXAxis {

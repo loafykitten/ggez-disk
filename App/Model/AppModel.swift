@@ -43,6 +43,11 @@ final class AppModel {
             await system.helper.refresh()
             if let tool = LaunchOptions.current.tool {
                 destination = .tool(tool)
+                if tool == .recorder, let seconds = LaunchOptions.current.recordingSeconds {
+                    await system.recorder.start()
+                    try? await Task.sleep(for: .seconds(seconds))
+                    await system.recorder.stop()
+                }
             } else if let path = LaunchOptions.current.scanPath {
                 let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)
                 if case .folder = target { addFolder(path) }

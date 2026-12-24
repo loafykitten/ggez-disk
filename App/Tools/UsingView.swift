@@ -9,6 +9,17 @@ import SystemKit
 final class UsingModel {
     enum Question: String, CaseIterable, Identifiable {
         case drive = "Drive", space = "Deleted Files", port = "Ports", sleep = "Sleep"
+
+        init?(option: String?) {
+            switch option {
+            case "drive": self = .drive
+            case "space": self = .space
+            case "port": self = .port
+            case "sleep": self = .sleep
+            default: return nil
+            }
+        }
+
         var id: Self {
             self
         }
@@ -54,6 +65,7 @@ final class UsingModel {
 
     init(system: SystemModel) {
         self.system = system
+        if let wanted = Question(option: LaunchOptions.current.question) { question = wanted }
     }
 
     func load() async {
@@ -468,6 +480,7 @@ private struct HolderRow<More: View>: View {
                     }
                     Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 if let value { Text(value).monospacedDigit() }
                 QuitButton(processes: holder.processes, name: holder.name, onDone: onQuit)
@@ -521,6 +534,7 @@ private struct PortRowView: View {
                     Text(name).fontWeight(.medium).lineLimit(1)
                     Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 8)
                 if transport == .udp { Tag(text: "UDP") }
                 Tag(
@@ -581,7 +595,7 @@ private struct SleepRow: View {
             if let process { IconView(image: PathIcon.image(of: process), size: 32) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(name).fontWeight(.medium)
+                    Text(name).fontWeight(.medium).lineLimit(1)
                     if group.contains(where: { $0.blocker.effect == .display }) { Tag(
                         text: "Keeps the display on",
                         symbol: "sun.max"
@@ -595,6 +609,7 @@ private struct SleepRow: View {
                     Text($0).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }
+            .layoutPriority(1)
             Spacer(minLength: 8)
             if let since = group.compactMap(\.blocker.since).min() {
                 Text("since \(since.formatted(.relative(presentation: .named)))").font(.callout)

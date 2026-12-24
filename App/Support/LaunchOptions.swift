@@ -27,6 +27,10 @@ nonisolated struct LaunchOptions {
     var hidesHelper = false
     /// `--tool <name>`: open one of the tools.
     var tool: Tool?
+    /// `--question drive|space|port|sleep`: which part of What's Using It.
+    var question: String?
+    /// `--record <seconds>`, together with `--tool recorder`: make a recording right away.
+    var recordingSeconds: Double?
     /// `--reduce-motion`
     var reduceMotion = false
 
@@ -56,6 +60,8 @@ nonisolated struct LaunchOptions {
             case "--reduce-motion": reduceMotion = true
             case "--demo": isDemo = true
             case "--no-helper": hidesHelper = true
+            case "--question": question = value()
+            case "--record": recordingSeconds = value().flatMap(Double.init)
             case "--tool": tool = value().flatMap(Tool.init(rawValue:))
             default: break
             }

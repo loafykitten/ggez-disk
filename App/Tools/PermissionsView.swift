@@ -217,7 +217,7 @@ private struct ClientHeader: View {
     var body: some View {
         HStack(spacing: 8) {
             IconView(image: PathIcon.image(client.icon), size: 20)
-            Text(client.name).font(.headline).foregroundStyle(.primary)
+            Text(client.name).font(.headline).foregroundStyle(.primary).lineLimit(1).layoutPriority(1)
             if powerful > 0 {
                 Tag(text: "\(powerful.formatted()) far-reaching")
                     .help("Permissions that let it see or control a lot, such as the screen or all files")
