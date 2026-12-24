@@ -1,6 +1,6 @@
 # GGEZ System: plan
 
-**Status:** approved 2026-12-24. Built on `feat/system`; T0 to T9 are done.
+**Status:** built 2026-12-24, all steps done. [REVIEW_LOG.md](REVIEW_LOG.md) has what the visual review, seven rounds of review by GPT-6.3-Astra, and the performance sweep by Gemini Neon found and changed.
 
 GGEZ Disk becomes **GGEZ System**: ask your Mac a question, get a straight answer. The disk tools stay whole and become one part of it. The design rules of [GGEZ_DISK_PLAN.md](GGEZ_DISK_PLAN.md) still hold; this document covers what's added and the few places where they change.
 
@@ -113,7 +113,7 @@ GGEZ System.app ──XPC, both sides check the other's signature──▶ helpe
 - `cafe.loafykitten.ggez-disk.helper`, in `/Library/PrivilegedHelperTools`, with a launchd file. launchd starts it when the app connects; it quits after 30 seconds without a connection.
 - Apple's current way to install a helper needs a notarised app, which needs a certificate this Mac doesn't have. So it is installed once with the administrator password and removed the same way.
 - **Installing safely:** the app's folder can be written to by the user's other programs. The root script therefore copies the helper to a folder only root can write to **first**, checks the signature of **that copy**, and installs that.
-- **Who may connect:** only code signed with the same team and the app's identifier. The release build loses Xcode's debugging entitlement, or another program could attach to the app and borrow its identity.
+- **Who may connect:** only code signed with the same team and the app's identifier, and not open to debuggers. The app's first version was, so old copies are turned away. The release build loses Xcode's debugging entitlement, or another program could attach to the app and borrow its identity.
 - **What this can't prevent:** a program that can use the signing key in the keychain can sign itself as the app. It would still only get the fixed jobs.
 - Parsing happens in the app, not as root. The one exception is `fs_usage`, which prints far too much to send on, so the helper adds it up per process and file.
 
@@ -126,7 +126,7 @@ GGEZ System.app ──XPC, both sides check the other's signature──▶ helpe
 | `power` | one `powermetrics` sample |
 | `startRecording`, `stopRecording` | `fs_usage`, stopped when the app disconnects or after 2 hours |
 | `measure(paths)` | adds up sizes, reads no contents |
-| `deleteSnapshot(date)` | `tmutil`, only a date in the exact format |
+| `deleteSnapshot(id)` | `diskutil`, only a Time Machine snapshot of the startup drive, by its ID |
 
 ## 4. Code
 

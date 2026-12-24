@@ -250,3 +250,5 @@ Claude's check before merging: folder sizes are identical to the old code for 53
 | A damaged but believable note about used space still looked like growth | **Fixed.** Every note carries a checksum |
 | Two looks at once could save the older list of apps last | **Fixed.** Looking and saving are one step, one at a time |
 | A damaged scan could still crash while its size was written out | **Fixed** |
+
+### Astra, last check (`368b43d`): **green light**
