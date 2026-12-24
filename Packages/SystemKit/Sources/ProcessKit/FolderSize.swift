@@ -251,8 +251,11 @@ public struct FolderSize: Codable, Sendable, Equatable {
                     result.unreadable += 1
                     return true
                 }
-                guard let record = Self.decodeRecord(base: base, offset: offset, recordEnd: recordEnd) else { break }
-                offset = recordEnd
+                defer { offset = recordEnd }
+                guard let record = Self.decodeRecord(base: base, offset: offset, recordEnd: recordEnd) else {
+                    result.unreadable += 1
+                    continue
+                }
 
                 if record.error != 0 {
                     result.unreadable += 1

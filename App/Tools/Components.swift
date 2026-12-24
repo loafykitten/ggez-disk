@@ -246,7 +246,8 @@ enum PathIcon {
 struct IconView: View {
     let path: String
     var size: CGFloat = 28
-    @State private var loaded: NSImage?
+    /// With its path, because a row can be used again for something else.
+    @State private var loaded: (path: String, image: NSImage)?
 
     init(path: String, size: CGFloat = 28) {
         self.path = path
@@ -259,7 +260,8 @@ struct IconView: View {
     }
 
     var body: some View {
-        let image = PathIcon.cached(path) ?? loaded ?? PathIcon.placeholder(for: path)
+        let image = PathIcon.cached(path) ?? (loaded?.path == path ? loaded?.image : nil) ?? PathIcon
+            .placeholder(for: path)
         Image(nsImage: image).resizable().frame(width: size, height: size).accessibilityHidden(true)
             .task(id: path) {
                 guard PathIcon.cached(path) == nil else {
@@ -267,7 +269,7 @@ struct IconView: View {
                     return
                 }
                 let result = await PathIcon.load(path)
-                if !Task.isCancelled { loaded = result }
+                if !Task.isCancelled { loaded = (path, result) }
             }
     }
 }

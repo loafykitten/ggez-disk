@@ -99,8 +99,10 @@ final class AppsModel {
 
     func loadRelated(_ app: InstalledApp) async {
         guard related[app.path] == nil else { return }
+        let number = loads
         let items = await system.source.related(to: app)
-        if !Task.isCancelled { related[app.path] = items }
+        // After a refresh, what was found before it is out of date.
+        if !Task.isCancelled, number == loads { related[app.path] = items }
     }
 
     func intelParts(of app: InstalledApp) -> [IntelItem] {
@@ -316,7 +318,7 @@ private struct AppDetail: View {
             }
             .padding(20)
         }
-        .task(id: related == nil) { await model.loadRelated(app) }
+        .task(id: related == nil ? model.loads : -1) { await model.loadRelated(app) }
     }
 
     @ViewBuilder private var compatibility: some View {

@@ -215,3 +215,19 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 ### Astra, fifth re-check (`558bed0`): **green light**
 
 One small leftover, that "ejected" could still vanish if macOS was slow to drop the drive from its list. **Fixed.**
+
+## Performance sweep by Gemini Neon (`2eba01e` to `b19519c`)
+
+| Area | Before | After |
+|---|---|---|
+| Used space of 30 saved scans, for What Changed | 1,376 ms | 1 ms |
+| Growth over 30 scans of 100,000 items | 474 ms | 75 ms |
+| Checksums of 384 MB on an SSD | 211 ms | 61 ms |
+| `fs_usage` lines, 200,000 | 147 ms | 37 ms |
+| Related files for 50 apps | 520 ms | 17 ms |
+| Apple's background list, 1,000 entries | 945 ms | 17 ms |
+| Crash reports, 1,000 | 172 ms | 28 ms |
+| Startup items | 132 ms | 28 ms |
+| Icons and file checks while drawing | main thread | background |
+
+Claude's check before merging: folder sizes are identical to the old code for 53 folders with 511,760 items on APFS, HFS+ and exFAT. Three fixes: a damaged record from the file system now counts as unreadable instead of ending the batch, icons never show the previous row's app, and related files found before a refresh aren't shown after it.
