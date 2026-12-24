@@ -260,12 +260,20 @@ private struct MoveSheet: View {
     @Environment(AppModel.self) private var model
     let plan: MovePlan
 
-    /// What comes back at best, if shared storage makes that much less than what has to be copied.
-    private var lowGain: Int64? {
+    /// A warning when shared storage means much less comes back than has to be copied.
+    private var lowGain: String? {
         guard let estimate = model.basket.moveEstimate, estimate.sharesStorage || estimate.hasOutsideLinks,
               Double(estimate.atMost) < Double(plan.spaceNeeded) * 0.7
         else { return nil }
-        return estimate.atMost
+        let freed = if estimate.isPrecise {
+            "only about \(estimate.atMost.formattedSize)"
+        } else if estimate.isApproximate {
+            "\(estimate.atMost.formattedSize) at most"
+        } else {
+            "between \(estimate.atLeast.formattedSize) and \(estimate.atMost.formattedSize)"
+        }
+        return "This frees \(freed) here, because these files share storage with other copies on the drive. "
+            + "The new copy takes up to \(plan.spaceNeeded.formattedSize)."
     }
 
     var body: some View {
@@ -282,13 +290,8 @@ private struct MoveSheet: View {
                     ? "\(plan.renamedCount.counted("item is", "items are")) already on that drive, so moving them frees no space."
                     : "This is on the same drive, so moving doesn't free any space.")
             }
-            if let freed = lowGain {
-                Label(
-                    "This frees only about \(freed.formattedSize) here, because these files share storage with other "
-                        + "copies on the drive. The new copy takes up to \(plan.spaceNeeded.formattedSize).",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .foregroundStyle(.orange)
+            if let lowGain {
+                Label(lowGain, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             ForEach(plan.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)

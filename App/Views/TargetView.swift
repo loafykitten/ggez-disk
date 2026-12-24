@@ -190,8 +190,8 @@ private struct ScanningView: View {
                 }
                 Text("\(session.progress.items.formatted()) items · \(Int(session.elapsed).formatted()) s")
                     .monospacedDigit()
-                Text(PathMapper.system.finderPath(session.progress.currentPath))
-                    .font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                Text(PathMapper.system.finderPath(session.waitingFolder ?? session.progress.currentPath))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .frame(maxWidth: 420)
             }
             Button("Cancel") { session.cancelScan() }
@@ -239,11 +239,15 @@ private struct WaitingNotice: View {
         .font(.callout)
         .padding(14)
         .frame(maxWidth: 520, alignment: .leading)
-        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        // Solid, because the chart's colours behind it would make the text hard to read.
+        .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.orange.opacity(0.45)) }
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
         .padding(.top, 14)
         .transition(.move(edge: .top).combined(with: .opacity))
         .accessibilityElement(children: .contain)
-        .onAppear { AccessibilityNotification.Announcement("macOS may be asking for permission to open \(name)").post()
+        .onChange(of: folder, initial: true) {
+            AccessibilityNotification.Announcement("macOS may be asking for permission to open \(name)").post()
         }
     }
 

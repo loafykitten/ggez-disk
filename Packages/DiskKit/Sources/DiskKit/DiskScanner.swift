@@ -66,6 +66,8 @@ public final class DiskScanner: Sendable {
         var tree: FileTree
         var queue: [Folder] = []
         var active = 0
+        /// Taken from the queue, with nothing recorded yet.
+        var inProgress: Set<NodeID> = []
         var progress = ScanProgress()
         var tooLarge = false
         /// The result was handed out without waiting for folders that never opened.
@@ -159,24 +161,31 @@ public final class DiskScanner: Sendable {
             thread.qualityOfService = .userInitiated
             thread.start()
         }
+        var isLeftBehind = false
         // A folder that's waiting for the user's permission can't be interrupted. After a cancel, leave
         // it behind instead of making the user answer first.
         while group.wait(timeout: .now() + 0.1) == .timedOut {
-            if cancelled.load(ordering: .relaxed), group.wait(timeout: .now() + 0.5) == .timedOut { break }
+            if cancelled.load(ordering: .relaxed), group.wait(timeout: .now() + 0.5) == .timedOut {
+                isLeftBehind = true
+                break
+            }
         }
 
         var (tree, progress, tooLarge) = state.withLock { state in
             // Folders that were never opened are unknown, which isn't the same as empty.
-            for node in state.queue.map(\.node) + opening.folders {
+            for node in state.queue.map(\.node) + state.inProgress {
                 state.tree.setFlag(.unreadable, on: node)
             }
             state.isAbandoned = true
+            state.queue = [] // A folder that never opens can keep this scanner around for a long time.
             let result = (state.tree, state.progress, state.tooLarge)
             state.tree = FileTree(rootPath: rootPath) // Avoids keeping two copies while refreshing.
             return result
         }
         tree.refresh()
-        let outcome: ScanResult.Outcome = if !rootIsPresent(tree) {
+        let outcome: ScanResult.Outcome = if !isLeftBehind,
+                                             !rootIsPresent(tree)
+        { // Looking could get stuck the same way.
             .disconnected
         } else if tooLarge {
             .tooLarge
@@ -227,6 +236,7 @@ public final class DiskScanner: Sendable {
             let (folder, finished) = state.withLock { state -> (Folder?, Bool) in
                 if let folder = state.queue.popLast() {
                     state.active += 1
+                    state.inProgress.insert(folder.node)
                     return (folder, false)
                 }
                 return (nil, state.active == 0)
@@ -343,6 +353,7 @@ public final class DiskScanner: Sendable {
         state.withLock { state in
             guard !state.isAbandoned else { return }
             state.active -= 1
+            state.inProgress.remove(folder.node)
             state.progress.files += files
             state.progress.folders += folderCount
             state.progress.bytes += bytes

@@ -107,3 +107,7 @@ One smoke test ended up in a leftover debug copy that Codex's tool had opened it
 Moving a folder with files downloaded from the internet failed with "can't keep extra information". `fcopyfile` rewrites their `com.apple.quarantine` mark with a new date, twice, and the check after copying compared it exactly. The mark is now set directly, which keeps it unchanged, and attributes are checked as the very last step. Verified with a copy of the user's own files.
 
 Two reviews, 10 findings. Fixed: loosening the check could hide changed flags (it's exact again), the warning counted items that weren't copied, blamed the wrong cause and left out resource forks, the Basket could change while a move was being planned, and the installer reused its staging folder. Not changed: the app is missing for an instant if the build script is interrupted while swapping it, and the warning relies on the last scan, so it says "about".
+
+## "Seems stuck" while macOS asks for permission (reported by the user)
+
+A scan now says so when macOS hasn't opened a folder for three seconds, and names the folder. Cancel used to wait for the answer too; now it leaves that folder behind and marks it unread. Review: 4 findings, all fixed (every folder in progress is marked unread, not just ones being opened; the starting folder isn't opened again after a cancel; the queue is let go; VoiceOver hears about each folder).

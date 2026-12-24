@@ -21,10 +21,6 @@ final class OpenTracker: Sendable {
         _ = attempts.withLock { $0.removeValue(forKey: node) }
     }
 
-    var folders: [NodeID] {
-        attempts.withLock { Array($0.keys) }
-    }
-
     /// The folder that has been waiting longest, if that's at least this long.
     func waiting(atLeast limit: Duration, now: ContinuousClock.Instant = .now) -> String? {
         let oldest = attempts.withLock { $0.values.min { $0.started < $1.started } }
