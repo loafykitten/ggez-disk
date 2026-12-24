@@ -156,4 +156,28 @@ struct ArchiveTests {
         #expect(throws: OperationError.cancelled) { try stopped.check(archive, at: setup.data) }
         #expect(setup.checker.archives().first?.checked == nil)
     }
+
+    @Test func largeFolderParallelAndSequentialHashingAgree() throws {
+        let setup = try Setup()
+        let payload = Data((0 ..< (2 << 20)).map { UInt8($0 & 0xFF) }) // 2 MB × 4 = 8 MB (> parallel threshold)
+        for index in 0 ..< 4 {
+            try payload.write(to: URL(filePath: setup.data + "/big-\(index).bin"))
+        }
+        let archive = try setup.checker.remember(setup.data)
+        #expect(archive.fileCount == 7)
+        let records = try #require(setup.checker.records(of: archive))
+        let report = try setup.checker.check(archive, at: setup.data)
+        #expect(report.isIntact)
+        #expect(report.intact == 7)
+
+        // Verify the sequential read-ahead pipeline produces identical digests on multi-chunk files.
+        var found: [ArchiveChecker.Found] = []
+        for record in records {
+            var info = stat()
+            #expect(stat(setup.data + "/" + record.path, &info) == 0)
+            found.append(.init(path: record.path, size: info.st_size, modified: info.st_mtimespec, isInCloud: false))
+        }
+        let sequential = try setup.checker.hashSequentialReadAhead(found, in: setup.data, stopOnError: true)
+        #expect(sequential == records.map { Optional($0.hash) })
+    }
 }

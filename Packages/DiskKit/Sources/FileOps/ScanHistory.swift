@@ -17,6 +17,16 @@ public struct ScanHistory: Sendable {
         var summary: ScanSummary
     }
 
+    /// Cached `used` total per scan file, checked against file size and modification time so
+    /// timelines don't have to decompress and decode every saved scan just for one number.
+    private struct UsedCacheEntry: Codable {
+        var size: Int
+        var modified: TimeInterval
+        var used: Int64?
+    }
+
+    private static let usedCacheName = "used.json"
+
     public static let standardFolder = URL.applicationSupportDirectory.appending(path: "GGEZ Disk/History")
     static let maximumRecords = 30
     /// Scans closer together than this say little about growth, so only the latest is kept.
@@ -79,7 +89,84 @@ public struct ScanHistory: Sendable {
             return false
         }
         tidy(place, keeping: id)
+        updateUsedCache(for: place, fileName: name, used: summary.used)
         return true
+    }
+
+    /// Used space for each saved scan of `place`, oldest first, reading from the tiny index when
+    /// possible instead of decompressing every scan.
+    public func usedSpaces(for place: String) -> [(date: Date, used: Int64)] {
+        let dir = folder(for: place)
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: keys
+        )) ?? []
+        let records: [(record: Record, size: Int?, modified: TimeInterval?)] = files.compactMap { file in
+            let parts = file.deletingPathExtension().lastPathComponent.split(separator: "_")
+            guard file.pathExtension == "scan", parts.count == 2, let seconds = TimeInterval(parts[0]),
+                  let id = UUID(uuidString: String(parts[1]))
+            else { return nil }
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            let record = Record(id: id, date: Date(timeIntervalSince1970: seconds), file: file)
+            return (record, values?.fileSize, values?.contentModificationDate?.timeIntervalSince1970)
+        }.sorted { $0.record.date < $1.record.date }
+
+        var cache = loadUsedCache(in: dir)
+        var dirty = false
+        var result: [(date: Date, used: Int64)] = []
+        result.reserveCapacity(records.count)
+        for entry in records {
+            let name = entry.record.file.lastPathComponent
+            if let size = entry.size, let modified = entry.modified,
+               let cached = cache[name], cached.size == size, cached.modified == modified
+            {
+                if let used = cached.used { result.append((entry.record.date, used)) }
+                continue
+            }
+            if let decoded = summary(entry.record) {
+                if let used = decoded.used { result.append((entry.record.date, used)) }
+                if let size = entry.size, let modified = entry.modified {
+                    cache[name] = UsedCacheEntry(size: size, modified: modified, used: decoded.used)
+                    dirty = true
+                }
+            } else if cache.removeValue(forKey: name) != nil {
+                dirty = true
+            }
+        }
+        let validNames = Set(records.map(\.record.file.lastPathComponent))
+        if cache.keys.contains(where: { !validNames.contains($0) }) {
+            cache = cache.filter { validNames.contains($0.key) }
+            dirty = true
+        }
+        if dirty { saveUsedCache(cache, in: dir) }
+        return result
+    }
+
+    private func loadUsedCache(in dir: URL) -> [String: UsedCacheEntry] {
+        guard let data = try? Data(contentsOf: dir.appending(path: Self.usedCacheName)) else { return [:] }
+        return (try? JSONDecoder().decode([String: UsedCacheEntry].self, from: data)) ?? [:]
+    }
+
+    private func saveUsedCache(_ cache: [String: UsedCacheEntry], in dir: URL) {
+        guard let data = try? JSONEncoder().encode(cache) else { return }
+        let file = dir.appending(path: Self.usedCacheName)
+        do {
+            try data.write(to: file, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        } catch {}
+    }
+
+    private func updateUsedCache(for place: String, fileName: String, used: Int64?) {
+        let dir = folder(for: place)
+        let file = dir.appending(path: fileName)
+        let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        guard let size = values?.fileSize, let modified = values?.contentModificationDate?.timeIntervalSince1970
+        else { return }
+        var cache = loadUsedCache(in: dir)
+        cache[fileName] = UsedCacheEntry(size: size, modified: modified, used: used)
+        let validNames = Set(records(for: place).map(\.file.lastPathComponent))
+        cache = cache.filter { validNames.contains($0.key) }
+        saveUsedCache(cache, in: dir)
     }
 
     private func tidy(_ place: String, keeping id: UUID) {
@@ -107,5 +194,6 @@ public struct ScanHistory: Sendable {
         for record in records(for: place) {
             try? FileManager.default.removeItem(at: record.file)
         }
+        try? FileManager.default.removeItem(at: folder(for: place).appending(path: Self.usedCacheName))
     }
 }

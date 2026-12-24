@@ -60,4 +60,32 @@ struct PerformanceTests {
             copy.remove([1], released: false)
         }
     }
+
+    @Test func growthHistoryStaysFast() {
+        // 30 scans of a drive with ~35,000 kept items each, with some folders cycling or growing.
+        let base = ScanSummary(Self.big, used: 500_000_000_000)
+        var scans: [(date: Date, summary: ScanSummary)] = []
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        for index in 0 ..< 30 {
+            var copy = base
+            copy.used = 500_000_000_000 + Int64(index) * 1_000_000_000
+            for place in copy.sizes.indices where place % 100 == 1 {
+                let delta = Int64(index) * 20_000_000
+                copy.sizes[place] += delta
+                copy.fullSizes[place] += delta
+            }
+            for place in copy.sizes.indices where place % 250 == 2 {
+                let size: Int64 = index % 2 == 0 ? 500_000_000 : 10_000_000
+                copy.sizes[place] = size
+                copy.fullSizes[place] = size
+            }
+            if index == 10, copy.names.count > 50 { copy.unreadable.insert(50) }
+            scans.append((start.addingTimeInterval(Double(index) * 86400), copy))
+        }
+        print("PERF growth summary items: \(base.names.count)")
+        measure("growth history (30 scans)", limit: .milliseconds(5000)) {
+            let result = GrowthHistory(scans)
+            #expect(result.scans == 30)
+        }
+    }
 }

@@ -105,7 +105,11 @@ public final class ArchiveChecker: Sendable {
         public var bytesDone: Int64 = 0
         public var bytesTotal: Int64 = 0
 
-        public init() {}
+        public init(name: String = "", bytesDone: Int64 = 0, bytesTotal: Int64 = 0) {
+            self.name = name
+            self.bytesDone = bytesDone
+            self.bytesTotal = bytesTotal
+        }
 
         public var fraction: Double? {
             bytesTotal > 0 ? min(1, Double(bytesDone) / Double(bytesTotal)) : nil
@@ -132,7 +136,8 @@ public final class ArchiveChecker: Sendable {
 
     private let folder: URL
     private let isCancelled = Atomic<Bool>(false)
-    private let progress = Mutex(Progress())
+    private let progressMeta = Mutex<(name: String, bytesTotal: Int64)>(("", 0))
+    private let bytesDone = Atomic<Int64>(0)
 
     public init(folder: URL = ArchiveChecker.standardFolder) {
         self.folder = folder
@@ -147,7 +152,8 @@ public final class ArchiveChecker: Sendable {
     }
 
     public var currentProgress: Progress {
-        progress.withLock(\.self)
+        let meta = progressMeta.withLock(\.self)
+        return Progress(name: meta.name, bytesDone: bytesDone.load(ordering: .relaxed), bytesTotal: meta.bytesTotal)
     }
 
     // MARK: Saved archives
@@ -218,11 +224,14 @@ public final class ArchiveChecker: Sendable {
             throw .unsupported("Some files in here are only in iCloud. Download them first.")
         }
         guard !files.isEmpty else { throw .unsupported("There are no files in this folder.") }
-        progress.withLock { $0.bytesTotal = files.reduce(0) { $0 + $1.size } }
+        let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
+        bytesDone.store(0, ordering: .relaxed)
+        progressMeta.withLock { $0 = ("", totalBytes) }
+        let hashes = try hashAll(files, in: path, totalBytes: totalBytes, stopOnError: true)
         var records: [Record] = []
         records.reserveCapacity(files.count)
-        for file in files {
-            guard let hash = try hash(file, in: path) else {
+        for (file, hash) in zip(files, hashes) {
+            guard let hash else {
                 throw .unsupported("“\(file.path)” couldn't be read completely.")
             }
             records.append(Record(
@@ -238,7 +247,7 @@ public final class ArchiveChecker: Sendable {
             id: old?.id ?? UUID(), name: (shown as NSString).lastPathComponent, path: shown,
             drive: Volume.permanentID(at: path),
             placeOnDrive: mount == "/" ? "" : Self.path(path, below: mount) ?? "",
-            remembered: .now, fileCount: records.count, size: files.reduce(0) { $0 + $1.size }
+            remembered: .now, fileCount: records.count, size: totalBytes
         )
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
@@ -267,18 +276,50 @@ public final class ArchiveChecker: Sendable {
         else { throw .unsupported("The saved checksums can't be relied on. Remember the folder again.") }
         let (files, unreadable) = try list(path)
         // By bytes: Swift takes two spellings of an accent for the same name, but not every drive does.
-        let current = Dictionary(files.map { (Array($0.path.utf8), $0) }) { first, _ in first }
-        progress.withLock { $0.bytesTotal = records.reduce(0) { $0 + (current[Array($1.path.utf8)]?.size ?? 0) } }
+        var current: [[UInt8]: Found] = [:]
+        current.reserveCapacity(files.count)
+        for file in files {
+            let key = Array(file.path.utf8)
+            if current[key] == nil { current[key] = file }
+        }
+        let recordKeys = records.map { Array($0.path.utf8) }
+        var totalBytes: Int64 = 0
+        var toHashIndices: [Int] = []
+        var toHashFiles: [Found] = []
+        toHashIndices.reserveCapacity(records.count)
+        toHashFiles.reserveCapacity(records.count)
+        for (index, record) in records.enumerated() {
+            guard let file = current[recordKeys[index]] else { continue }
+            totalBytes += file.size
+            if file.size == record.size, !file.isInCloud {
+                toHashIndices.append(index)
+                toHashFiles.append(file)
+            }
+        }
+        bytesDone.store(0, ordering: .relaxed)
+        progressMeta.withLock { $0 = ("", totalBytes) }
         var report = ArchiveReport()
+        let hashes: [Data?]
+        do throws(OperationError) {
+            hashes = try hashAll(toHashFiles, in: path, totalBytes: totalBytes, stopOnError: false)
+        } catch {
+            report.wasCancelled = true
+            return report
+        }
+        var hashByRecord: [Int: Data?] = [:]
+        hashByRecord.reserveCapacity(toHashIndices.count)
+        for (offset, recordIndex) in toHashIndices.enumerated() {
+            hashByRecord[recordIndex] = hashes[offset]
+        }
         func note(_ record: Record, _ kind: ArchiveReport.Problem.Kind) {
             report.problems.append(.init(path: record.path, kind: kind))
         }
-        for record in records {
+        for (index, record) in records.enumerated() {
             if isStopped {
                 report.wasCancelled = true
                 return report
             }
-            guard let file = current[Array(record.path.utf8)] else {
+            guard let file = current[recordKeys[index]] else {
                 // Inside a folder that can't be read, nobody knows whether it's there.
                 let isHidden = unreadable.contains { $0.isEmpty || record.path == $0 || Self.path(
                     record.path,
@@ -290,23 +331,20 @@ public final class ArchiveChecker: Sendable {
             let isSameDate = file.modified.tv_sec == record.seconds && file.modified.tv_nsec == record.nanoseconds
             if file.size != record.size {
                 note(record, isSameDate ? .damaged : .edited)
-                progress.withLock { $0.bytesDone += file.size }
+                bytesDone.add(file.size, ordering: .relaxed)
                 continue
             }
-            let hash: Data?
-            do throws(OperationError) {
-                hash = file.isInCloud ? nil : try self.hash(file, in: path)
-            } catch {
-                report.wasCancelled = true
-                return report
+            if file.isInCloud {
+                note(record, .unreadable)
+                continue
             }
-            if let hash {
+            if let hash = hashByRecord[index] ?? nil {
                 if hash == record.hash { report.intact += 1 } else { note(record, isSameDate ? .damaged : .edited) }
             } else {
                 note(record, .unreadable)
             }
         }
-        let known = Set(records.map { Array($0.path.utf8) })
+        let known = Set(recordKeys)
         report.added = files.count { !known.contains(Array($0.path.utf8)) }
         var updated = archive
         updated.checked = .now
@@ -354,11 +392,10 @@ public final class ArchiveChecker: Sendable {
                 }
                 let place = Self.path(String(cString: entry.pointee.fts_path), below: path) ?? ""
                 switch Int32(entry.pointee.fts_info) {
-                case FTS_D where Self.ignored.contains((place as NSString).lastPathComponent):
+                case FTS_D where Self.isIgnored(place):
                     fts_set(walk, entry, FTS_SKIP)
                 case FTS_F:
-                    guard let info = entry.pointee.fts_statp?.pointee,
-                          !Self.ignored.contains((place as NSString).lastPathComponent)
+                    guard let info = entry.pointee.fts_statp?.pointee, !Self.isIgnored(place)
                     else { continue }
                     files.append(Found(
                         path: place, size: info.st_size, modified: info.st_mtimespec,
@@ -373,17 +410,190 @@ public final class ArchiveChecker: Sendable {
         return (files, unreadable)
     }
 
+    private static func isIgnored(_ relativePath: String) -> Bool {
+        let utf8 = relativePath.utf8
+        let start = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+        return ignored.contains(String(decoding: utf8[start...], as: UTF8.self))
+    }
+
+    private static let chunkBytes = 1 << 20
+
+    /// Hashes all files in order. On solid-state drives with enough files, hashes several in parallel;
+    /// on rotating or unknown drives (and single large files), reads strictly sequentially on one thread
+    /// while a second thread hashes the previous chunk.
+    private func hashAll(
+        _ files: [Found], in folder: String, totalBytes: Int64, stopOnError: Bool
+    ) throws(OperationError) -> [Data?] {
+        guard !files.isEmpty else { return [] }
+        if isStopped { throw .cancelled }
+        let medium = Volume.medium(at: folder)
+        if medium == .solidState, files.count > 1, totalBytes >= 4 << 20 {
+            return try hashParallel(files, in: folder, workers: min(4, files.count), stopOnError: stopOnError)
+        }
+        return try hashSequentialReadAhead(files, in: folder, stopOnError: stopOnError)
+    }
+
+    /// Parallel file hashing for solid-state drives, preserving exact first-error determinism.
+    private func hashParallel(
+        _ files: [Found], in folder: String, workers: Int, stopOnError: Bool
+    ) throws(OperationError) -> [Data?] {
+        let count = files.count
+        let results = Mutex([Data?](repeating: nil, count: count))
+        let nextIndex = Atomic<Int>(0)
+        let firstError = Atomic<Int>(count)
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "ggez.archive.hash", qos: .userInitiated, attributes: .concurrent)
+
+        for _ in 0 ..< workers {
+            group.enter()
+            queue.async { [self] in
+                defer { group.leave() }
+                setiopolicy_np(
+                    IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD,
+                    IOPOL_MATERIALIZE_DATALESS_FILES_OFF
+                )
+                let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: Self.chunkBytes, alignment: 16384)
+                defer { buffer.deallocate() }
+                while true {
+                    if isStopped { return }
+                    let index = nextIndex.wrappingAdd(1, ordering: .relaxed).oldValue
+                    if index >= count { return }
+                    if stopOnError, index >= firstError.load(ordering: .relaxed) { return }
+                    let file = files[index]
+                    let digest: Data?
+                    do {
+                        digest = try hashOne(file, in: folder, buffer: buffer)
+                    } catch {
+                        return
+                    }
+                    if let digest {
+                        results.withLock { $0[index] = digest }
+                    } else if stopOnError {
+                        var current = firstError.load(ordering: .relaxed)
+                        while index < current {
+                            let (exchanged, original) = firstError.compareExchange(
+                                expected: current, desired: index, ordering: .relaxed
+                            )
+                            if exchanged { break }
+                            current = original
+                        }
+                    }
+                }
+            }
+        }
+        group.wait()
+        if isStopped { throw .cancelled }
+        return results.withLock(\.self)
+    }
+
+    /// Strictly sequential I/O on one reader thread, double-buffered so hashing overlaps disk reads.
+    /// Never issues concurrent seeks on rotating disks.
+    func hashSequentialReadAhead(
+        _ files: [Found], in folder: String, stopOnError: Bool
+    ) throws(OperationError) -> [Data?] {
+        let pipe = ArchiveReadAheadPipe(chunkBytes: Self.chunkBytes)
+        let readerGroup = DispatchGroup()
+        readerGroup.enter()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            defer {
+                pipe.send(.finished)
+                readerGroup.leave()
+            }
+            readSequentially(files, in: folder, stopOnError: stopOnError, into: pipe)
+        }
+
+        var results = [Data?](repeating: nil, count: files.count)
+        var currentIndex = 0
+        var hash = SHA256()
+        var cancelled = false
+        loop: while true {
+            switch pipe.receive() {
+            case let .chunk(slot, length):
+                if isStopped {
+                    pipe.releaseSlot(slot)
+                    pipe.abort()
+                    cancelled = true
+                    break loop
+                }
+                hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: pipe.buffers[slot][..<length]))
+                pipe.releaseSlot(slot)
+            case let .fileDone(ok):
+                if ok { results[currentIndex] = Data(hash.finalize()) }
+                hash = SHA256()
+                currentIndex += 1
+            case .finished:
+                break loop
+            }
+        }
+        readerGroup.wait()
+        if cancelled || isStopped { throw .cancelled }
+        return results
+    }
+
+    private func readSequentially(
+        _ files: [Found], in folder: String, stopOnError: Bool, into pipe: ArchiveReadAheadPipe
+    ) {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_THREAD, IOPOL_MATERIALIZE_DATALESS_FILES_OFF
+        )
+        for file in files {
+            if isStopped { return }
+            progressMeta.withLock { $0.name = file.path }
+            let descriptor = open(folder + "/" + file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard descriptor >= 0 else {
+                pipe.send(.fileDone(ok: false))
+                if stopOnError { return }
+                continue
+            }
+            // What matters is what's on the drive, not what macOS still remembers of it.
+            _ = fcntl(descriptor, F_NOCACHE, 1)
+            var done: Int64 = 0, readFailed = false
+            while true {
+                if isStopped {
+                    close(descriptor)
+                    return
+                }
+                guard let slot = pipe.acquireSlot() else {
+                    close(descriptor)
+                    return
+                }
+                let buffer = pipe.buffers[slot]
+                var count = 0
+                while true {
+                    count = Darwin.read(descriptor, buffer.baseAddress, buffer.count)
+                    if count < 0, errno == EINTR { continue }
+                    break
+                }
+                if count <= 0 {
+                    pipe.releaseSlot(slot)
+                    if count < 0 { readFailed = true }
+                    break
+                }
+                done += Int64(count)
+                bytesDone.add(Int64(count), ordering: .relaxed)
+                pipe.send(.chunk(slot: slot, length: count))
+            }
+            var info = stat()
+            let ok = !readFailed && done == file.size && fstat(descriptor, &info) == 0
+                && info.st_mtimespec.tv_sec == file.modified.tv_sec
+                && info.st_mtimespec.tv_nsec == file.modified.tv_nsec
+            close(descriptor)
+            pipe.send(.fileDone(ok: ok))
+            if stopOnError, !ok { return }
+        }
+    }
+
     /// Nil if the file can't be read from start to end, or changes meanwhile.
-    private func hash(_ file: Found, in folder: String) throws(OperationError) -> Data? {
-        progress.withLock { $0.name = file.path }
+    private func hashOne(
+        _ file: Found, in folder: String, buffer: UnsafeMutableRawBufferPointer
+    ) throws(OperationError) -> Data? {
+        progressMeta.withLock { $0.name = file.path }
         let descriptor = open(folder + "/" + file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         // What matters is what's on the drive, not what macOS still remembers of it.
         _ = fcntl(descriptor, F_NOCACHE, 1)
         var hash = SHA256(), done: Int64 = 0
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 1 << 20, alignment: 16384)
-        defer { buffer.deallocate() }
         while true {
             if isStopped { throw .cancelled }
             let count = Darwin.read(descriptor, buffer.baseAddress, buffer.count)
@@ -392,12 +602,79 @@ public final class ArchiveChecker: Sendable {
             if count == 0 { break }
             hash.update(bufferPointer: UnsafeRawBufferPointer(rebasing: buffer[..<count]))
             done += Int64(count)
-            progress.withLock { $0.bytesDone += Int64(count) }
+            bytesDone.add(Int64(count), ordering: .relaxed)
         }
         var info = stat()
         guard done == file.size, fstat(descriptor, &info) == 0, info.st_mtimespec.tv_sec == file.modified.tv_sec,
               info.st_mtimespec.tv_nsec == file.modified.tv_nsec
         else { return nil }
         return Data(hash.finalize())
+    }
+}
+
+/// Two reusable aligned buffers passed between the sequential reader and the hasher.
+private final class ArchiveReadAheadPipe: @unchecked Sendable {
+    enum Event {
+        case chunk(slot: Int, length: Int)
+        case fileDone(ok: Bool)
+        case finished
+    }
+
+    let buffers: [UnsafeMutableRawBufferPointer]
+    private let lock = NSCondition()
+    private var freeSlots = [0, 1]
+    private var queue: [Event] = []
+    private var aborted = false
+
+    init(chunkBytes: Int) {
+        buffers = [
+            UnsafeMutableRawBufferPointer.allocate(byteCount: chunkBytes, alignment: 16384),
+            UnsafeMutableRawBufferPointer.allocate(byteCount: chunkBytes, alignment: 16384),
+        ]
+    }
+
+    deinit {
+        for buffer in buffers {
+            buffer.deallocate()
+        }
+    }
+
+    func acquireSlot() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        while freeSlots.isEmpty, !aborted {
+            lock.wait()
+        }
+        return aborted ? nil : freeSlots.removeLast()
+    }
+
+    func releaseSlot(_ slot: Int) {
+        lock.lock()
+        freeSlots.append(slot)
+        lock.signal()
+        lock.unlock()
+    }
+
+    func send(_ event: Event) {
+        lock.lock()
+        queue.append(event)
+        lock.signal()
+        lock.unlock()
+    }
+
+    func receive() -> Event {
+        lock.lock()
+        defer { lock.unlock() }
+        while queue.isEmpty {
+            lock.wait()
+        }
+        return queue.removeFirst()
+    }
+
+    func abort() {
+        lock.lock()
+        aborted = true
+        lock.broadcast()
+        lock.unlock()
     }
 }

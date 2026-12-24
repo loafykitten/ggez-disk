@@ -10,9 +10,7 @@ nonisolated enum StorageEvents {
     static func all(for volumes: [Volume], history: ScanHistory = ScanHistory()) -> [SystemEvent] {
         volumes.flatMap { volume -> [SystemEvent] in
             guard let place = volume.uuid else { return [] }
-            let scans = history.records(for: "volume:" + place).compactMap { record in
-                history.summary(record)?.used.map { (date: record.date, used: $0) }
-            }
+            let scans = history.usedSpaces(for: "volume:" + place)
             return zip(scans, scans.dropFirst()).compactMap { before, after in
                 let change = after.used - before.used
                 guard abs(change) >= smallest else { return nil }

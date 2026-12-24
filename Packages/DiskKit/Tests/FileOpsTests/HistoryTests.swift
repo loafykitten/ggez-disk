@@ -75,4 +75,34 @@ struct HistoryTests {
             #expect(history.records(for: "d").isEmpty)
         }
     }
+
+    @Test func usedSpacesReadsFromCacheAndDetectsExternalChanges() throws {
+        try withHistory { history, _ in
+            var s1 = summary
+            s1.used = 100_000_000_000
+            var s2 = summary
+            s2.used = 105_000_000_000
+            var s3 = summary
+            s3.used = nil
+            let d1 = start, d2 = start.addingTimeInterval(86400), d3 = start.addingTimeInterval(172_800)
+            #expect(history.save(s1, id: UUID(), date: d1, for: "vol"))
+            #expect(history.save(s2, id: UUID(), date: d2, for: "vol"))
+            #expect(history.save(s3, id: UUID(), date: d3, for: "vol"))
+            let cached = history.usedSpaces(for: "vol")
+            #expect(cached.map(\.date) == [d1, d2])
+            #expect(cached.map(\.used) == [100_000_000_000, 105_000_000_000])
+
+            // Deleting the cache still backfills identically from the scan files.
+            let records = history.records(for: "vol")
+            let dir = try #require(records.first).file.deletingLastPathComponent()
+            try FileManager.default.removeItem(at: dir.appending(path: "used.json"))
+            let backfilled = history.usedSpaces(for: "vol")
+            #expect(backfilled.map(\.used) == [100_000_000_000, 105_000_000_000])
+
+            // Corrupting a scan file invalidates its cached entry.
+            try Data("broken".utf8).write(to: records[0].file)
+            let afterCorrupt = history.usedSpaces(for: "vol")
+            #expect(afterCorrupt.map(\.used) == [105_000_000_000])
+        }
+    }
 }
