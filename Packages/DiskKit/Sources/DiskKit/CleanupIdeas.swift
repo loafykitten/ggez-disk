@@ -255,3 +255,5 @@ private struct IdeaFinder {
         return result
     }
 }
+
+// swiftlint:enable line_length

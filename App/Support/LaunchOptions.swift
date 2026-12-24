@@ -5,6 +5,8 @@ import Foundation
 struct LaunchOptions {
     /// `--confine-operations-to <path>`, repeatable: file operations are refused anywhere else.
     var confinement: [String]?
+    /// `--move-destination <path>`: used instead of the folder picker. Test mode only.
+    var moveDestination: String?
     /// `--scan <path>`: start scanning right away.
     var scanPath: String?
     /// `--screen <name>`: put the window on the display whose name contains this.
@@ -23,6 +25,7 @@ struct LaunchOptions {
             case "--confine-operations-to":
                 // A missing path must lock everything down, not unlock it.
                 confinement = (confinement ?? []) + [iterator.next() ?? ""]
+            case "--move-destination": moveDestination = iterator.next()
             case "--scan": scanPath = iterator.next()
             case "--screen": screenName = iterator.next()
             case "--appearance": appearance = iterator.next()

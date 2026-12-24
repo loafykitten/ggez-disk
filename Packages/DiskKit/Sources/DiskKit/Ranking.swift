@@ -152,23 +152,22 @@ public extension FileTree {
         let wantsFolders = query.subject == .folders
         let extensions = query.category.flatMap { FileCategory.extensions[$0] }
 
-        // Hides everything inside a package, and for folders everything inside tool folders too.
-        var isHidden = [Bool](repeating: false, count: count)
-        var candidates: [NodeID] = []
+        // Marks folders whose contents are left out: packages, for folders also tool folders, and
+        // everything inside those. Decided once per folder rather than for each item in it.
+        var concealsContents = [Bool](repeating: false, count: count)
+        // More than needed, because some may turn out not to be allowed.
+        var candidates = BiggestItems(limit: max(5000, query.limit * 10))
         for index in 1 ..< max(1, count) {
-            let node = NodeID(index), parent = parents[index]
+            let node = NodeID(index)
             if flags[index].contains(.removed) { continue }
-            if isHidden[Int(parent)] {
-                isHidden[index] = true
+            let isFolder = kinds[index] == .directory
+            if concealsContents[Int(parents[index])] {
+                concealsContents[index] = isFolder
                 continue
             }
-            if parent != Self.root, isDirectory(parent), hidesContents(parent, forFolders: wantsFolders) {
-                isHidden[index] = true
-                continue
-            }
+            if isFolder { concealsContents[index] = hidesContents(node, forFolders: wantsFolders) }
             guard kinds[index] != .synthetic, totals[index] > 0, totals[index] >= query.minimumSize else { continue }
             if let cutoff, newest[index] == 0 || newest[index] >= cutoff { continue }
-            let isFolder = kinds[index] == .directory
             if wantsFolders {
                 guard isFolder, !flags[index].contains(.mountPoint) else { continue }
                 if !query.includesWrappers, isWrapper(node) { continue }
@@ -177,12 +176,10 @@ public extension FileTree {
                 guard !isFolder || isPackage(node) else { continue }
                 if let extensions, !extensions.contains(fileExtension(node)) { continue }
             }
-            candidates.append(node)
-            // Only the biggest matter, so don't carry millions of small ones along.
-            if candidates.count >= 200_000 { candidates = Array(sortedBySize(candidates).prefix(20000)) }
+            candidates.add(node, in: self)
         }
         var result: [NodeID] = []
-        for node in sortedBySize(candidates) where isAllowed(node) {
+        for node in candidates.sorted(in: self) where isAllowed(node) {
             result.append(node)
             if result.count == query.limit { break }
         }
@@ -201,6 +198,34 @@ public extension FileTree {
             kinds[Int(child)] == .directory && !flags[Int(child)].contains(.removed)
                 && Double(totals[Int(child)]) >= Double(size) * 0.9
         }
+    }
+}
+
+/// Keeps the biggest items seen, without holding on to or sorting all the others.
+private struct BiggestItems {
+    let limit: Int
+    private(set) var nodes: [NodeID] = []
+    private var threshold: Int64 = .min
+
+    init(limit: Int) {
+        self.limit = limit
+        nodes.reserveCapacity(limit * 4)
+    }
+
+    mutating func add(_ node: NodeID, in tree: FileTree) {
+        // Ties at the threshold stay in, because names decide between them.
+        guard tree.totals[Int(node)] >= threshold else { return }
+        nodes.append(node)
+        if nodes.count >= limit * 4 { trim(in: tree) }
+    }
+
+    private mutating func trim(in tree: FileTree) {
+        nodes = Array(tree.sortedBySize(nodes).prefix(limit))
+        threshold = nodes.last.map { tree.totals[Int($0)] } ?? .min
+    }
+
+    func sorted(in tree: FileTree) -> [NodeID] {
+        Array(tree.sortedBySize(nodes).prefix(limit))
     }
 }
 
@@ -239,7 +264,11 @@ public extension FileTree {
         var result = SearchResult()
         let all = found.all
         result.matchCount = all.count
-        result.nodes = Array(sortedBySize(all).prefix(limit))
+        var biggest = BiggestItems(limit: limit)
+        for node in all {
+            biggest.add(node, in: self)
+        }
+        result.nodes = biggest.sorted(in: self)
         return result
     }
 

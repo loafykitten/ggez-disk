@@ -7,7 +7,7 @@ struct GGEZDiskApp: App {
 
     var body: some Scene {
         Window("GGEZ Disk", id: "main") {
-            ContentView().environment(model)
+            ContentView().environment(model).onAppear { delegate.basket = model.basket }
         }
         .defaultSize(width: 1180, height: 760)
         .commands { AppCommands(model: model) }
@@ -15,6 +15,27 @@ struct GGEZDiskApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// Set by the app, so quitting can wait for a move or delete to reach a safe point.
+    var basket: Basket?
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let basket, basket.isBusy else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "GGEZ Disk is still working"
+        alert.informativeText = "It can stop safely and quit. Anything half-done is undone first."
+        alert.addButton(withTitle: "Keep Working")
+        alert.addButton(withTitle: "Stop and Quit")
+        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        basket.cancel()
+        Task {
+            while basket.isBusy {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_: NSApplication) -> Bool {
         true
     }
@@ -26,6 +47,17 @@ struct AppCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("Scan a Folder…") { model.chooseFolder() }.keyboardShortcut("o")
+        }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Add to Basket") {
+                if let session = model.currentSession { model.basket.add(Array(session.selection), from: session) }
+            }
+            .keyboardShortcut(.delete).disabled(model.currentSession?.selection.isEmpty != false || model.basket.isBusy)
+        }
+        CommandGroup(replacing: .textEditing) {
+            Button("Find in This Scan") { model.currentSession?.isSearching = true }
+                .keyboardShortcut("f").disabled(model.currentSession?.tree == nil)
         }
         CommandMenu("Go") {
             let session = model.currentSession
@@ -39,7 +71,7 @@ struct AppCommands: Commands {
         CommandMenu("Scan") {
             let session = model.selection.map { model.session(for: $0) }
             Button(session?.tree == nil ? "Scan" : "Scan Again") { session?.startScan() }
-                .keyboardShortcut("r").disabled(session == nil || session?.isScanning == true)
+                .keyboardShortcut("r").disabled(session == nil || session?.isScanning == true || model.basket.isBusy)
             Button("Stop Scanning") { session?.cancelScan() }
                 .keyboardShortcut(".").disabled(session?.isScanning != true)
         }

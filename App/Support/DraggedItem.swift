@@ -1,0 +1,35 @@
+import DiskKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// An item being dragged to the Basket. Only this app understands it, so dropping it in Finder by
+/// accident does nothing.
+nonisolated struct DraggedItem: Codable, Transferable {
+    var path: String
+    var isVolume: Bool
+    var node: NodeID
+
+    init(node: NodeID, target: ScanTarget) {
+        self.node = node
+        path = target.path
+        isVolume = if case .volume = target { true } else { false }
+    }
+
+    var target: ScanTarget {
+        isVolume ? .volume(path) : .folder(path)
+    }
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .ggezItem)
+    }
+
+    var provider: NSItemProvider {
+        let provider = NSItemProvider()
+        provider.register(self)
+        return provider
+    }
+}
+
+nonisolated extension UTType {
+    static let ggezItem = UTType(exportedAs: "cafe.loafykitten.ggez-disk.item")
+}

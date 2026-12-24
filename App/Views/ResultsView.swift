@@ -7,9 +7,19 @@ struct ResultsView: View {
     let session: ScanSession
 
     var body: some View {
-        switch session.tab {
-        case .browse: BrowseView(session: session)
-        case .largest, .cleanup: Text("Coming soon").foregroundStyle(.secondary)
+        if let tree = session.tree {
+            Group {
+                if !session.searchText.isEmpty {
+                    SearchResultsView(session: session, tree: tree)
+                } else {
+                    switch session.tab {
+                    case .browse: BrowseView(session: session)
+                    case .largest: LargestView(session: session, tree: tree)
+                    case .cleanup: CleanupView(session: session, tree: tree)
+                    }
+                }
+            }
+            .safeAreaBar(edge: .bottom) { BasketBar() }
         }
     }
 }
@@ -42,7 +52,7 @@ struct BrowseView: View {
             } else {
                 SunburstView(
                     snapshot: snapshot, layout: contents.layout, revision: session.revision,
-                    hovered: $session.hovered, canGoUp: session.canGoUp,
+                    hovered: $session.hovered, canGoUp: session.canGoUp, target: session.target,
                     onOpen: { session.open($0) }, onSelect: { session.selection = [$0] }, onUp: { session.goUp() }
                 )
                 .frame(maxWidth: 760, maxHeight: 760)
@@ -204,6 +214,13 @@ struct ItemRow: View {
                     Text(tree.name(node)).lineLimit(1).truncationMode(.middle)
                     badges
                     Spacer(minLength: 6)
+                    if tree.kind(node) != .synthetic {
+                        BasketButton(
+                            session: session,
+                            node: node,
+                            isVisible: session.hovered == node || session.selection == [node]
+                        )
+                    }
                     Text(tree.shownSize(node)).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Capsule().fill(color).frame(height: 4)
@@ -221,6 +238,10 @@ struct ItemRow: View {
         .onHover { inside in
             if inside { session.hovered = node } else if session.hovered == node { session.hovered = nil }
         }
+        .modifier(DragSource(item: tree.kind(node) == .synthetic ? nil : DraggedItem(
+            node: node,
+            target: session.target
+        )))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(tree.name(node)), \(tree.shownSize(node))")
     }
@@ -256,6 +277,15 @@ struct ItemRow: View {
     }
 }
 
+/// Lets an item be dragged to the Basket. Things like "macOS" can't be.
+private struct DragSource: ViewModifier {
+    let item: DraggedItem?
+
+    func body(content: Content) -> some View {
+        if let item { content.draggable(item) } else { content }
+    }
+}
+
 extension FileTree {
     /// A dash when the size isn't known, rather than a misleading zero.
     func shownSize(_ node: NodeID) -> String {
@@ -284,13 +314,29 @@ struct ItemMenu: View {
     let tree: FileTree
     let nodes: [NodeID]
     @Binding var quickLook: URL?
+    @Environment(AppModel.self) private var model
 
     var body: some View {
         let real = nodes.filter { tree.kind($0) != .synthetic }
         if let node = real.first {
+            if real.allSatisfy({ model.basket.contains($0, in: session.target) }) {
+                Button("Remove from Basket", systemImage: "basket") { for item in real {
+                    model.basket.toggle(
+                        item,
+                        from: session
+                    )
+                } }
+            } else {
+                Button("Add to Basket", systemImage: "basket") { model.basket.add(real, from: session) }
+            }
+            Divider()
             if real.count == 1 {
                 if tree.isDirectory(node) {
-                    Button("Open", systemImage: "arrow.down.right.circle") { session.open(node) }
+                    Button("Open", systemImage: "arrow.down.right.circle") {
+                        session.tab = .browse
+                        session.searchText = ""
+                        session.open(node)
+                    }
                 }
                 Button("Quick Look", systemImage: "eye") { quickLook = URL(filePath: tree.path(node)) }
             }

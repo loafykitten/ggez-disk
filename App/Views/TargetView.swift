@@ -31,6 +31,31 @@ struct TargetView: View {
                 text: "Test mode: files can only be changed on the test drives."
             )
         }
+        if model.trashReminder.isVisible {
+            let reminder = model.trashReminder
+            Banner(
+                symbol: "trash", tint: .blue,
+                text: "\(reminder.size.formattedSize) is waiting in the Trash. Empty it to get the space back.",
+                onDismiss: { reminder.dismiss() }
+            ) {
+                Button("Open Trash") { TrashReminder.openTrash() }
+            }
+        }
+        if !model.basket.unfinished.isEmpty {
+            Banner(
+                symbol: "arrow.uturn.backward.circle", tint: .orange,
+                text: "GGEZ Disk was interrupted last time. \(model.basket.unfinished.count.counted("item")) can be put back in place."
+            ) {
+                Button("Put Back") { model.basket.resolveUnfinished() }
+            }
+        }
+        if let drive = model.basket.waitingDrives.first {
+            Banner(
+                symbol: "externaldrive.badge.questionmark",
+                tint: .orange,
+                text: "An interrupted delete left something hidden on “\(drive)”. Connect that drive to put it back."
+            )
+        }
         if !model.isConnected(session.target) {
             Banner(
                 symbol: "externaldrive.badge.xmark",

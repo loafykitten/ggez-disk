@@ -10,12 +10,15 @@ struct ContentView: View {
             SidebarView()
         } detail: {
             if let target = model.selection {
-                TargetView(session: model.session(for: target)).id(target)
+                let session = model.session(for: target)
+                TargetView(session: session).id(target)
+                    .modifier(SearchField(session: session))
             } else {
                 ContentUnavailableView("Choose a drive", systemImage: "internaldrive")
             }
         }
         .toolbar { toolbar }
+        .modifier(BasketSheets())
         .sheet(isPresented: $model.showsAccessGuide) { AccessGuide() }
         .frame(minWidth: 900, minHeight: 600)
         .background(WindowPlacer())
@@ -57,6 +60,22 @@ struct ContentView: View {
                         .disabled(!model.isConnected(session.target))
                 }
             }
+        }
+    }
+}
+
+/// Search only makes sense once there are results.
+private struct SearchField: ViewModifier {
+    @Bindable var session: ScanSession
+
+    func body(content: Content) -> some View {
+        if session.tree != nil, !session.isScanning {
+            content.searchable(
+                text: $session.searchText, isPresented: $session.isSearching, placement: .toolbar,
+                prompt: "Search this scan"
+            )
+        } else {
+            content
         }
     }
 }

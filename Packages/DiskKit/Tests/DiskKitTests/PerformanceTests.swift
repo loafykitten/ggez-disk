@@ -1,0 +1,54 @@
+@testable import DiskKit
+import Foundation
+import Testing
+
+/// Run with `GGEZ_PERF=1 swift test -c release --filter PerformanceTests`.
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["GGEZ_PERF"] != nil), .serialized)
+struct PerformanceTests {
+    /// About 3 million items in 300,000 folders, shaped like a developer's drive.
+    private static let big: FileTree = {
+        var tree = FileTree(rootPath: "/r")
+        var random = SystemRandomNumberGenerator()
+        var level: [NodeID] = [0]
+        while tree.count < 3_000_000 {
+            var next: [NodeID] = []
+            for folder in level where tree.count < 3_000_000 {
+                let folders = folder == 0 ? 30 : 3
+                let first = tree.appendChildren(
+                    (0 ..< folders).map { item("folder number \($0)", folder: true) }
+                        + (0 ..< 27).map { index in
+                            item("some file name \(index).swift", Int64.random(in: 1 ... 10_000_000, using: &random))
+                        }, to: folder
+                )
+                next += (0 ..< folders).map { first + NodeID($0) }
+            }
+            level = next
+        }
+        tree.refresh()
+        return tree
+    }()
+
+    private func measure(_ name: String, limit: Duration, _ body: () -> Void) {
+        body() // Warm up.
+        let time = ContinuousClock().measure(body)
+        print("PERF \(name): \(time.formatted(.units(allowed: [.milliseconds], fractionalPart: .show(length: 1))))")
+        #expect(time < limit, "\(name)")
+    }
+
+    @Test func everythingStaysFast() {
+        let tree = Self.big
+        #expect(tree.count >= 3_000_000)
+        measure("search common", limit: .milliseconds(200)) { _ = tree.search("file") }
+        measure("search rare", limit: .milliseconds(200)) { _ = tree.search("zebra") }
+        measure("largest folders", limit: .milliseconds(200)) { _ = tree.largest(LargestQuery()) }
+        var files = LargestQuery()
+        files.subject = .files
+        measure("largest files", limit: .milliseconds(200)) { _ = tree.largest(files) }
+        measure("chart at root", limit: .milliseconds(50)) { _ = FolderContents(tree: tree, folder: 0) }
+        measure("cleanup ideas", limit: .milliseconds(1500)) { _ = CleanupIdea.find(in: tree) }
+        measure("remove a folder", limit: .milliseconds(500)) {
+            var copy = tree
+            copy.remove([1], released: false)
+        }
+    }
+}

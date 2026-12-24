@@ -3,7 +3,7 @@ import Foundation
 import Observation
 
 /// What the user asked to scan.
-enum ScanTarget: Hashable, Identifiable {
+nonisolated enum ScanTarget: Hashable, Identifiable {
     case volume(String)
     case folder(String)
 
@@ -57,7 +57,10 @@ final class ScanSession: Identifiable {
     private(set) var isRescanning = false
     var notice: String?
 
-    var tab = Tab.browse
+    var tab = Tab.browse {
+        didSet { if tab != oldValue { searchText = "" } }
+    }
+
     var selection: Set<NodeID> = []
     var hovered: NodeID?
     var showsAllRows = false {
@@ -77,6 +80,7 @@ final class ScanSession: Identifiable {
         didSet { if searchText != oldValue { search() } }
     }
 
+    var isSearching = false
     private(set) var searchResult: SearchResult?
     var largestQuery = LargestQuery() {
         didSet { if largestQuery != oldValue { findLargest() } }
@@ -203,23 +207,17 @@ final class ScanSession: Identifiable {
                 else { return nil }
                 return result.tree
             }.value
-            guard let fresh, var updated = self.tree else {
+            guard let fresh else {
                 notice = "Couldn't rescan that folder. It may have been moved or deleted."
                 return
             }
-            let grafted = await Task.detached { () -> FileTree? in
-                do {
-                    try updated.graft(fresh, at: node)
-                    return updated
-                } catch {
-                    return nil
-                }
-            }.value
-            guard let grafted else {
+            let isDone = await changeTree { tree in
+                (try? tree.graft(fresh, at: node)) != nil
+            }
+            guard isDone else {
                 notice = "That folder was replaced since the scan. Scan the drive again to see the changes."
                 return
             }
-            replaceTree(grafted)
             settle()
             onTreeReplaced()
         }
@@ -227,13 +225,30 @@ final class ScanSession: Identifiable {
 
     /// Takes items out of the results after they were moved, trashed or deleted.
     func removeFromTree(_ nodes: [NodeID], released: Bool) async {
-        guard var updated = tree, !nodes.isEmpty else { return }
-        let result = await Task.detached {
-            updated.remove(nodes, released: released)
-            return updated
-        }.value
-        replaceTree(result)
-        settle()
+        guard !nodes.isEmpty else { return }
+        let isDone = await changeTree { tree in
+            tree.remove(nodes, released: released)
+            return true
+        }
+        if isDone { settle() }
+    }
+
+    /// Changes a copy of the tree in the background and swaps it in. Starts over if something else
+    /// changed the tree meanwhile, so neither change is lost.
+    private func changeTree(_ change: @escaping @Sendable (inout FileTree) -> Bool) async -> Bool {
+        while let snapshot {
+            let start = revision
+            let changed = await Task.detached { () -> FileTree? in
+                var tree = snapshot.tree
+                return change(&tree) ? tree : nil
+            }.value
+            guard let changed else { return false }
+            if revision == start {
+                replaceTree(changed)
+                return true
+            }
+        }
+        return false
     }
 
     private func replaceTree(_ tree: FileTree) {

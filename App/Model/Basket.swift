@@ -25,14 +25,14 @@ final class Basket {
     }
 
     /// Something finished and the user should see how it went.
-    struct Report: Identifiable, Sendable {
+    struct Report: Identifiable {
         let id = UUID()
         var title: String
         var detail: String
         var problems: [Problem]
         var isSuccess: Bool
 
-        struct Problem: Identifiable, Sendable {
+        struct Problem: Identifiable {
             var id: String {
                 name + message
             }
@@ -211,11 +211,14 @@ final class Basket {
             await finish(results, released: false)
             let done = results.filter(\.isGone)
             model?.trashReminder.add(done, sizes: sizes)
-            show(
-                results,
-                success: "Moved \(done.count.counted("item")) to the Trash",
-                detail: "Empty the Trash to get the space back."
-            )
+            // When everything worked, the reminder banner already says so.
+            if done.count < results.count {
+                show(
+                    results,
+                    success: "Moved \(done.count.counted("item")) to the Trash",
+                    detail: "Empty the Trash to get the space back."
+                )
+            }
         }
     }
 
@@ -270,6 +273,9 @@ final class Basket {
 
     func chooseDestination() {
         guard !isBusy, !items.isEmpty else { return }
+        if LaunchOptions.current.isTestMode, let folder = LaunchOptions.current.moveDestination {
+            return prepareMove(to: folder)
+        }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -377,7 +383,8 @@ final class Basket {
         let journal = journal
         let work = await Task.detached { journal.unfinished() }.value
         // A test run mustn't offer to touch real leftovers, nor the other way round.
-        unfinished = work.found.filter { policy.refusal(forDestination: ($0.folder as NSString).deletingLastPathComponent) == nil }
+        unfinished = work.found
+            .filter { policy.refusal(forDestination: ($0.folder as NSString).deletingLastPathComponent) == nil }
         waitingDrives = Array(Set(work.waiting.filter { $0.purpose == .deleting }.map(\.driveName))).sorted()
     }
 
@@ -402,7 +409,12 @@ final class Basket {
             work = nil
             self.operations = nil
             if !problems.isEmpty {
-                report = Report(title: "Some items couldn't be put back", detail: "", problems: problems, isSuccess: false)
+                report = Report(
+                    title: "Some items couldn't be put back",
+                    detail: "",
+                    problems: problems,
+                    isSuccess: false
+                )
             }
             await checkUnfinished()
         }
@@ -410,7 +422,7 @@ final class Basket {
 }
 
 /// Lets through at most 15 progress reports a second, plus every change of phase.
-private nonisolated final class ProgressGate: @unchecked Sendable {
+private final nonisolated class ProgressGate: @unchecked Sendable {
     static let shared = ProgressGate()
     private let lock = NSLock()
     private var last = ContinuousClock.now
