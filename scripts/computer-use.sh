@@ -1,0 +1,44 @@
+#!/bin/bash
+# Lets Codex operate the app on the test drives and take screenshots.
+#   scripts/computer-use.sh <name> <checklist-file> [extra app arguments...]
+# The app is always confined to the test drives.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+name=$1 checklist=$2
+shift 2
+out="$PWD/.build/computer-use/$name"
+mkdir -p "$out"
+app="${GGEZ_APP:-$PWD/.build/DerivedData/Build/Products/Debug/GGEZ Disk.app}"
+
+for volume in GGEZTest GGEZDest; do
+  [[ -d "/Volumes/$volume" ]] || { echo "run scripts/make-fixture.sh up first" >&2; exit 1; }
+done
+pkill -x "GGEZ Disk" || true
+open -n "$app" --args --confine-operations-to /Volumes/GGEZTest --confine-operations-to /Volumes/GGEZDest \
+  --screen AW2725DF "$@"
+sleep 3
+pgrep -x "GGEZ Disk" >/dev/null || { echo "the app didn't start" >&2; exit 1; }
+
+cat > "$out/prompt.md" <<PROMPT
+You are verifying a macOS app for Claude. Verification only: do not modify repository files, fix bugs, commit, or change system settings.
+
+App: "GGEZ Disk" (bundle id cafe.loafykitten.ggez-disk), a disk space analyser. It is ALREADY RUNNING on the display named AW2725DF. Use computer use to operate it.
+Artifact directory for screenshots: $out
+
+Hard rules:
+- Interact only with the GGEZ Disk window. No other apps, no System Settings, no closing the user's windows. If the app opens Finder, take a screenshot and return to GGEZ Disk.
+- In its sidebar, select ONLY the drives named GGEZTest, GGEZDest, GGEZExfat, GGEZHfs or GGEZTiny. NEVER select or scan "Macintosh HD", "Storage" or any other drive or folder.
+- If macOS shows a permission prompt for GGEZ Disk, screenshot it and stop there; do not answer it.
+- Screenshots must show the GGEZ Disk window only, at full resolution (PNG). Capture just that window, not the desktop.
+- Report what you observed, never what should happen. If a step is blocked, screenshot it and say so.
+
+Do these in order, saving one screenshot per numbered item as NN-short-name.png:
+$(cat "$checklist")
+
+Final message: for each item pass/fail, the screenshot file name and exact steps to reproduce any failure. Then list anything else that looked broken, clipped, misaligned, slow or confusing.
+PROMPT
+
+codex exec -m gpt-6.1-sol -c model_reasoning_effort="high" -C "$PWD" --add-dir "$out" -s danger-full-access \
+  -o "$out/report.md" - < "$out/prompt.md" > "$out/log.txt" 2>&1
+cat "$out/report.md"
+ls "$out"/*.png

@@ -1,0 +1,156 @@
+import AppKit
+import DiskKit
+import Observation
+
+@Observable
+final class AppModel {
+    private(set) var volumes: [Volume] = []
+    private(set) var folders: [ScanTarget] = []
+    private(set) var sessions: [ScanTarget: ScanSession] = [:]
+    private(set) var access = FileAccess.unknown
+    var selection: ScanTarget?
+    var showsAccessGuide = false
+
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    func start() {
+        guard observers.isEmpty else { return }
+        watchDrives()
+        access = FileAccess.current()
+        if access == .denied, !UserDefaults.standard.bool(forKey: "skippedAccessGuide"),
+           !LaunchOptions.current.isTestMode
+        {
+            showsAccessGuide = true
+        }
+        Task {
+            await refreshVolumes()
+            if let path = LaunchOptions.current.scanPath {
+                let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)
+                if case .folder = target { addFolder(path) }
+                selection = target
+                session(for: target).startScan()
+            } else if selection == nil {
+                selection = volumes.first.map { .volume($0.mountPath) }
+            }
+        }
+    }
+
+    var currentSession: ScanSession? {
+        selection.flatMap { sessions[$0] }
+    }
+
+    func volume(for target: ScanTarget) -> Volume? {
+        guard case let .volume(path) = target else { return nil }
+        return volumes.first { $0.mountPath == path }
+    }
+
+    func session(for target: ScanTarget) -> ScanSession {
+        if let existing = sessions[target] { return existing }
+        let session = ScanSession(target: target, volume: volume(for: target))
+        sessions[target] = session
+        return session
+    }
+
+    // MARK: Folders
+
+    func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "Scan"
+        panel.message = "Choose a folder to scan."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        scanFolder(url.path(percentEncoded: false))
+    }
+
+    func scanFolder(_ path: String) {
+        let clean = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+        // A drive picked in the panel is still a drive.
+        if volumes.contains(where: { $0.mountPath == clean }) {
+            selection = .volume(clean)
+        } else {
+            addFolder(clean)
+            selection = .folder(clean)
+        }
+        if let selection { session(for: selection).startScan() }
+    }
+
+    private func addFolder(_ path: String) {
+        let target = ScanTarget.folder(path)
+        if !folders.contains(target) { folders.append(target) }
+    }
+
+    func forgetFolder(_ target: ScanTarget) {
+        sessions[target]?.cancelScan()
+        sessions[target] = nil
+        folders.removeAll { $0 == target }
+        if selection == target { selection = volumes.first.map { .volume($0.mountPath) } }
+    }
+
+    // MARK: Drives
+
+    func refreshVolumes() async {
+        let found = await Task.detached { Volume.mounted() }.value
+        volumes = found
+        for (target, session) in sessions {
+            if let volume = volume(for: target) { session.volume = volume }
+        }
+        if let selection, case .volume = selection, volume(for: selection) == nil, sessions[selection] == nil {
+            self.selection = found.first.map { .volume($0.mountPath) }
+        }
+    }
+
+    func isConnected(_ target: ScanTarget) -> Bool {
+        if case .volume = target { return volume(for: target) != nil }
+        return true
+    }
+
+    /// Drives that are gone but still have results on screen.
+    var disconnected: [ScanTarget] {
+        sessions.keys.filter { !isConnected($0) }.sorted { $0.path < $1.path }
+    }
+
+    func refreshAccess() {
+        access = FileAccess.current()
+        if access == .granted { showsAccessGuide = false }
+    }
+
+    private func watchDrives() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
+            NSWorkspace.didRenameVolumeNotification,
+        ] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    Task { await self.refreshVolumes() }
+                }
+            })
+        }
+        // Let go of a drive that is being ejected, or macOS says it's in use.
+        observers.append(center.addObserver(
+            forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main,
+        ) { [weak self] note in
+            let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+            MainActor.assumeIsolated {
+                guard let self, let path = url?.path(percentEncoded: false) else { return }
+                let mount = path.count > 1 && path.hasSuffix("/") ? String(path.dropLast()) : path
+                for (target, session) in self.sessions
+                    where target.path == mount || target.path.hasPrefix(mount + "/")
+                {
+                    session.cancelScan()
+                }
+            }
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshAccess()
+                Task { await self.refreshVolumes() }
+            }
+        })
+    }
+}

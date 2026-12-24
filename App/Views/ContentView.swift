@@ -1,0 +1,123 @@
+import DiskKit
+import SwiftUI
+
+struct ContentView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        NavigationSplitView {
+            SidebarView()
+        } detail: {
+            if let target = model.selection {
+                TargetView(session: model.session(for: target)).id(target)
+            } else {
+                ContentUnavailableView("Choose a drive", systemImage: "internaldrive")
+            }
+        }
+        .toolbar { toolbar }
+        .sheet(isPresented: $model.showsAccessGuide) { AccessGuide() }
+        .frame(minWidth: 900, minHeight: 600)
+        .background(WindowPlacer())
+        .preferredColorScheme(forcedScheme)
+        .task { model.start() }
+    }
+
+    private var forcedScheme: ColorScheme? {
+        switch LaunchOptions.current.appearance {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        let session = model.currentSession
+        let isReady = session?.tree != nil && session?.isScanning == false
+        ToolbarItemGroup(placement: .navigation) {
+            Button("Back", systemImage: "chevron.left") { session?.goBack() }
+                .disabled(!isReady || session?.backStack.isEmpty != false)
+            Button("Forward", systemImage: "chevron.right") { session?.goForward() }
+                .disabled(!isReady || session?.forwardStack.isEmpty != false)
+        }
+        if let session, isReady {
+            ToolbarItem(placement: .principal) {
+                @Bindable var session = session
+                Picker("View", selection: $session.tab) {
+                    ForEach(ScanSession.Tab.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if session.isRescanning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Scan Again", systemImage: "arrow.clockwise") { session.startScan() }
+                        .help("Scan again")
+                        .disabled(!model.isConnected(session.target))
+                }
+            }
+        }
+    }
+}
+
+/// Moves the window to the display named with `--screen`.
+private struct WindowPlacer: NSViewRepresentable {
+    final class PlacingView: NSView {
+        private var isPlaced = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard !isPlaced, let window, let screen = LaunchOptions.current.screen else { return }
+            isPlaced = true
+            Task { @MainActor in
+                let area = screen.visibleFrame
+                let size = NSSize(width: min(1240, area.width - 40), height: min(800, area.height - 40))
+                window.setFrame(NSRect(
+                    x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width,
+                    height: size.height,
+                ), display: true)
+            }
+        }
+    }
+
+    func makeNSView(context _: Context) -> PlacingView {
+        PlacingView()
+    }
+
+    func updateNSView(_: PlacingView, context _: Context) {}
+}
+
+struct AccessGuide: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "externaldrive.badge.checkmark")
+                .font(.system(size: 46)).foregroundStyle(.tint).padding(.top, 8)
+            Text("Let GGEZ Disk see the whole drive").font(.title2.weight(.semibold))
+            Text("macOS hides some folders, like Mail and app data, from every app until you allow it. "
+                + "Without Full Disk Access, those folders are skipped and totals come up short.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Click Open Settings", systemImage: "1.circle")
+                Label("Turn on GGEZ Disk in the list", systemImage: "2.circle")
+                Label("Choose Quit & Reopen if macOS asks", systemImage: "3.circle")
+            }
+            Label("Only sizes and names are read. Nothing leaves this Mac.", systemImage: "lock.shield")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Button("Scan Without It") {
+                    UserDefaults.standard.set(true, forKey: "skippedAccessGuide")
+                    model.showsAccessGuide = false
+                }
+                .keyboardShortcut(.cancelAction)
+                Button("Open Settings") { FileAccess.openSettings() }
+                    .buttonStyle(.glassProminent).keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+        }
+        .padding(30)
+        .frame(width: 460)
+    }
+}

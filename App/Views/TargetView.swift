@@ -1,0 +1,166 @@
+import DiskKit
+import SwiftUI
+
+/// Everything right of the sidebar, for one drive or folder.
+struct TargetView: View {
+    @Environment(AppModel.self) private var model
+    let session: ScanSession
+
+    var body: some View {
+        VStack(spacing: 0) {
+            banners
+            Group {
+                switch session.phase {
+                case .idle: ReadyView(session: session)
+                case .scanning: ScanningView(session: session)
+                case let .failed(message): failure(message)
+                case .finished: ResultsView(session: session)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .animation(.smooth(duration: 0.3), value: session.phase)
+        .navigationTitle(session.name)
+    }
+
+    @ViewBuilder private var banners: some View {
+        if LaunchOptions.current.isTestMode {
+            Banner(
+                symbol: "testtube.2",
+                tint: .purple,
+                text: "Test mode: files can only be changed on the test drives.",
+            )
+        }
+        if !model.isConnected(session.target) {
+            Banner(
+                symbol: "externaldrive.badge.xmark",
+                tint: .orange,
+                text: "This drive is disconnected. You're looking at the last scan.",
+            )
+        }
+        if case let .finished(outcome) = session.phase {
+            switch outcome {
+            case .cancelled:
+                Banner(
+                    symbol: "exclamationmark.circle",
+                    tint: .orange,
+                    text: "The scan was stopped early, so sizes are incomplete.",
+                ) { rescanButton }
+            case .tooLarge:
+                Banner(
+                    symbol: "exclamationmark.circle",
+                    tint: .orange,
+                    text: "There are too many items to show at once. Scan a single folder instead.",
+                )
+            case .disconnected:
+                Banner(
+                    symbol: "exclamationmark.circle",
+                    tint: .orange,
+                    text: "The drive went away during the scan, so sizes are incomplete.",
+                )
+            case .complete:
+                if session.progress.unreadable > 0 { unreadableBanner }
+            }
+        }
+        if let notice = session.notice {
+            Banner(symbol: "info.circle", text: notice, onDismiss: { session.notice = nil })
+        }
+    }
+
+    private var rescanButton: some View {
+        Button("Scan Again") { session.startScan() }
+    }
+
+    @ViewBuilder private var unreadableBanner: some View {
+        let text = "Couldn't read \(session.progress.unreadable.counted("folder"))."
+        if model.access == .denied, session.volume?.kind == .startup || session.volume == nil {
+            Banner(symbol: "lock", text: text + " Full Disk Access lets GGEZ Disk measure them.") {
+                Button("Give Access…") { model.showsAccessGuide = true }
+            }
+        }
+    }
+
+    private func failure(_ message: String) -> some View {
+        ContentUnavailableView {
+            Label("Couldn't scan \(session.name)", systemImage: "externaldrive.badge.exclamationmark")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Try Again") { session.startScan() }.buttonStyle(.glassProminent)
+            if model.access == .denied {
+                Button("Give Access…") { model.showsAccessGuide = true }.buttonStyle(.glass)
+            }
+        }
+    }
+}
+
+/// A drive that hasn't been scanned yet.
+private struct ReadyView: View {
+    let session: ScanSession
+
+    var body: some View {
+        VStack(spacing: 34) {
+            if let volume = session.volume {
+                VStack(spacing: 4) {
+                    Text(volume.name).font(.largeTitle.weight(.semibold))
+                    Text(volume.format + (volume.isReadOnly ? " · Read-only" : "")).foregroundStyle(.secondary)
+                }
+                CapacityRing(volume: volume)
+            } else {
+                Image(systemName: "folder").font(.system(size: 60)).foregroundStyle(.secondary)
+                Text(session.name).font(.largeTitle.weight(.semibold))
+            }
+            Button {
+                session.startScan()
+            } label: {
+                Text("Scan").font(.title3.weight(.medium)).padding(.horizontal, 28).padding(.vertical, 5)
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+        }
+        .padding(30)
+    }
+}
+
+private struct ScanningView: View {
+    let session: ScanSession
+
+    var body: some View {
+        VStack(spacing: 22) {
+            Group {
+                if let preview = session.preview, preview.layout.totalSize > 0 {
+                    SunburstView(
+                        snapshot: preview.tree, layout: preview.layout, revision: 0, hovered: .constant(nil),
+                        isInteractive: false,
+                    )
+                } else {
+                    ProgressView().controlSize(.large)
+                }
+            }
+            .frame(maxWidth: 520, maxHeight: 520)
+            VStack(spacing: 10) {
+                if let fraction {
+                    ProgressView(value: fraction).frame(width: 320)
+                } else {
+                    ProgressView().progressViewStyle(.linear).frame(width: 320)
+                }
+                Text("\(session.progress.items.formatted()) items · \(Int(session.elapsed).formatted()) s")
+                    .monospacedDigit()
+                Text(PathMapper.system.finderPath(session.progress.currentPath))
+                    .font(.caption).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: 420)
+            }
+            Button("Cancel") { session.cancelScan() }
+                .buttonStyle(.glass).controlSize(.large).keyboardShortcut(.cancelAction)
+        }
+        .padding(30)
+    }
+
+    /// Bytes found out of bytes used. Shared files are counted twice until the end, so stop short of full.
+    private var fraction: Double? {
+        guard let used = session.volume?.used, used > 0 else { return nil }
+        return min(0.98, Double(session.progress.bytes) / Double(used))
+    }
+}

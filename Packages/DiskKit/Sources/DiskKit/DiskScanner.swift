@@ -9,6 +9,8 @@ public struct ScanProgress: Sendable {
     public var unreadable = 0
     public var currentPath = ""
 
+    public init() {}
+
     public var items: Int {
         files + folders
     }
