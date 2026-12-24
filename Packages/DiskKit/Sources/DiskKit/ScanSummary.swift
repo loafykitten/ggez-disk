@@ -159,6 +159,11 @@ private struct MergedSummary {
     private(set) var after: [Int64] = []
     private var fullBefore: [Int64] = []
     private var fullAfter: [Int64] = []
+    /// The same, with moved data put back where it was.
+    private var fullAfterMoves: [Int64] = []
+    /// What the scans really showed, for display.
+    private var seenBefore: [Int64] = []
+    private var seenAfter: [Int64] = []
     private var isInOld: [Bool] = []
     private var isInNew: [Bool] = []
     private var wasUnreadable: [Bool] = []
@@ -182,11 +187,13 @@ private struct MergedSummary {
         add(old, isOld: true, &places)
         add(new, isOld: false, &places)
         isLeftOut = Array(repeating: false, count: names.count)
+        (seenBefore, seenAfter) = (before, after)
     }
 
     /// Data that is still on the drive but counted somewhere else hasn't grown or shrunk. Counts it
     /// at its old place in both scans.
     mutating func followData(from old: ScanSummary, to new: ScanSummary, of tree: FileTree) {
+        fullAfterMoves = fullAfter
         var before: [UInt64: ScanSummary.CountedData] = [:]
         for data in old.counted {
             before[data.id] = data
@@ -217,7 +224,7 @@ private struct MergedSummary {
         var current = place
         while current >= 0 {
             after[current] += size
-            fullAfter[current] += size
+            fullAfterMoves[current] += size
             current = parents[current]
         }
     }
@@ -324,7 +331,13 @@ private struct MergedSummary {
     /// Only what both agree on is a real change.
     private func change(_ place: Int, isGrowth: Bool) -> Int64 {
         let sign: Int64 = isGrowth ? 1 : -1
-        return max(0, min((after[place] - before[place]) * sign, (fullAfter[place] - fullBefore[place]) * sign))
+        // Data counted here now may have been moved here, or this may be a copy that was here all
+        // along. Either explanation will do.
+        let full = max(
+            (fullAfter[place] - fullBefore[place]) * sign,
+            (fullAfterMoves[place] - fullBefore[place]) * sign
+        )
+        return max(0, min((after[place] - before[place]) * sign, full))
     }
 
     /// The change of each item, or of the things inside it if those add up to more. A folder where
@@ -381,7 +394,7 @@ private struct MergedSummary {
             guard amount >= smallest else { continue }
             let isThere = isGrowth ? isInOld[place] : isInNew[place]
             result.append(.init(
-                path: path(place), before: max(0, before[place]), after: max(0, after[place]), amount: amount,
+                path: path(place), before: seenBefore[place], after: seenAfter[place], amount: amount,
                 isOnlyInOne: !isThere, isFolder: kinds[place] == .folder, isSynthetic: kinds[place] == .synthetic
             ))
         }

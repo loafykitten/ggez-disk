@@ -111,3 +111,9 @@ Two reviews, 10 findings. Fixed: loosening the check could hide changed flags (i
 ## "Seems stuck" while macOS asks for permission (reported by the user)
 
 A scan now says so when macOS hasn't opened a folder for three seconds, and names the folder. Cancel used to wait for the answer too; now it leaves that folder behind and marks it unread. Review: 4 findings, all fixed (every folder in progress is marked unread, not just ones being opened; the starting folder isn't opened again after a cancel; the queue is let go; VoiceOver hears about each folder).
+
+## Changes tab, and unreadable folders
+
+**789 unreadable folders (reported by the user).** The Full Disk Access check looked for a file that newer macOS versions don't have, so the app never offered the setup screen. It now tries several places. macOS privacy (`EPERM`), folders of the system or another account (`EACCES`), and real problems, such as being locked out of one's own folder, are told apart. Only the first and last are brought to the user's attention.
+
+**What grew since last time.** Three reviews, 16 findings, all fixed. The important ones: one big file replacing another looked like no change; data that was moved, or counted at another copy, looked like growth; two drives with the same name shared a history; saves could be lost or land out of order; the total used the sum of files instead of what macOS measures. The last two fixes (displayed sizes after a move, growth next to a copy that became the owner) have tests but weren't reviewed again.

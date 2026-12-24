@@ -7,7 +7,7 @@ A native macOS app that scans a drive, shows what is using the space, and helps 
 
 ## Where this stands
 
-Version 1 is built (M0 to M7). See [REVIEW_LOG.md](REVIEW_LOG.md) for what the reviews found and changed.
+Version 1 is built (M0 to M7), and "What grew since last time?" has been added as the Changes tab. See [REVIEW_LOG.md](REVIEW_LOG.md) for what the reviews found and changed.
 
 Differences from the plan below:
 - Chart colours are given out fresh in each folder instead of following the outer slice, so a folder never shows up in a single colour.

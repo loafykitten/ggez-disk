@@ -10,11 +10,12 @@ A native macOS app that shows what is using the space on your drives, and helps 
 
 - **See everything at once.** Scan an internal, external or network drive, or any folder. Click into the sunburst to look around.
 - **Find what matters.** *Largest* ranks the biggest folders and files wherever they are, and skips folders that only wrap one bigger folder. *Cleanup* explains common space hogs in plain words, sorted by how safe they are to remove. Search finds names instantly.
+- **See what grew.** *Changes* compares a scan with an earlier one and names the folders and files behind the difference. Files you only moved don't count.
 - **Collect, then decide.** Put things in the Basket from anywhere, then move them to the Trash, to another drive, or delete them.
 - **Honest numbers.** Files on a Mac often share storage, so their sizes don't add up to what you get back. The Basket tells you what removing something really frees.
 - **Careful by design.** Trash is the default. Moves to another drive are copied, checked byte for byte, and only then is the original put in the Trash. System files are off limits.
 
-Nothing leaves your Mac. The app makes no network requests.
+Nothing leaves your Mac. The app makes no network requests. To compare scans, it keeps the names and sizes of bigger items in `~/Library/Application Support/GGEZ Disk/History`, readable only by you.
 
 ## Build it
 

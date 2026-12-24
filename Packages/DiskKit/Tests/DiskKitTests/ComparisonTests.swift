@@ -171,6 +171,45 @@ struct ComparisonTests {
         #expect(result.total == 500 * mega)
     }
 
+    @Test func showsTheSizesThatWereReallyThere() {
+        func files(_ list: [(String, Int64, UInt64)]) -> FileTree {
+            var tree = FileTree(rootPath: "/r")
+            tree.appendChildren(list.map { item($0.0, $0.1, id: $0.2, cloneID: $0.2) }, to: 0)
+            tree.refresh()
+            return tree
+        }
+        // The film was moved, and a smaller one saved under its old name.
+        let result = compare(
+            files([("film", 5000 * mega, 1)]),
+            files([("film", 1000 * mega, 2), ("moved", 5000 * mega, 1)])
+        )
+        #expect(names(result.grew) == ["film"])
+        #expect(result.grew.first?.amount == 1000 * mega)
+        #expect(result.grew.first?.before == 5000 * mega && result.grew.first?.after == 1000 * mega)
+    }
+
+    @Test func growthBesideACopyThatBecameTheOwnerStillShows() {
+        func folders(_ withA: Bool, photos: Int) -> FileTree {
+            var tree = FileTree(rootPath: "/r")
+            let links: UInt32 = withA ? 2 : 1
+            let first = tree.appendChildren(
+                withA ? [item("A", folder: true), item("B", folder: true)] : [item("B", folder: true)],
+                to: 0
+            )
+            let film = item("film", 5000 * mega, id: 1, links: links, cloneID: 1)
+            if withA { tree.appendChildren([film], to: first) }
+            let photos = (0 ..< photos)
+                .map { item("p\($0)", 5 * mega, id: UInt64(100 + $0), cloneID: UInt64(100 + $0)) }
+            tree.appendChildren([film] + photos, to: withA ? first + 1 : first)
+            tree.refresh()
+            return tree
+        }
+        let result = compare(folders(true, photos: 0), folders(false, photos: 200))
+        #expect(names(result.grew) == ["B"])
+        #expect(result.grew.first?.amount == 1000 * mega)
+        #expect(result.shrank.isEmpty)
+    }
+
     @Test func losingAccessToOneOfTwoCopiesIsNoChange() {
         let both = holding([("A", 1), ("B", 1)]), one = holding([("A", 1), ("B", 1)], unreadable: "A")
         for result in [compare(both, one), compare(one, both)] {
