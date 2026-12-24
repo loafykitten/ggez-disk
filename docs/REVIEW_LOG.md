@@ -99,3 +99,5 @@ Additions still being checked when a folder is forgotten or the Basket is emptie
 ## Checks with Computer Use
 
 Five runs on the test drives, in light and dark and at the smallest window size; every screenshot was looked at. Not covered: real pointer hovering and drag and drop, which the tool can't do.
+
+One smoke test ended up in a leftover debug copy that Codex's tool had opened itself, without the test lock. It only touched the test drive. Debug builds now refuse all file changes unless given a test area, use their own app ID, and the script fails if a copy without the lock is running. The smoke test was then repeated on the installed app.

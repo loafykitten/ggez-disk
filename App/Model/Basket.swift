@@ -412,6 +412,7 @@ final class Basket {
 
     /// Brings every scan up to date. The Basket stays busy until that's done, so quitting waits.
     private func finish(_ results: [OperationResult], released: Bool) async {
+        if !LaunchOptions.current.isTestMode { await inBackground { _ in OperationLog().append(results) } }
         let gone = results.filter(\.isGone).map(\.item)
         // Stuck aside: no longer where it was. Partly deleted: only reading it again tells what's left.
         let stuck = results.filter { if case .failed(.leftAside) = $0.outcome { true } else { false } }.map(\.item)

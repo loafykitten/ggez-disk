@@ -14,6 +14,7 @@ for volume in GGEZTest GGEZDest; do
   [[ -d "/Volumes/$volume" ]] || { echo "run scripts/make-fixture.sh up first" >&2; exit 1; }
 done
 pkill -x "GGEZ Disk" || true
+id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 open -n "$app" --args --confine-operations-to /Volumes/GGEZTest --confine-operations-to /Volumes/GGEZDest \
   --screen AW2725DF "$@"
 sleep 3
@@ -22,7 +23,7 @@ pgrep -x "GGEZ Disk" >/dev/null || { echo "the app didn't start" >&2; exit 1; }
 cat > "$out/prompt.md" <<PROMPT
 You are verifying a macOS app for Claude. Verification only: do not modify repository files, fix bugs, commit, or change system settings.
 
-App: "GGEZ Disk" (bundle id cafe.loafykitten.ggez-disk), a disk space analyser. It is ALREADY RUNNING on the display named AW2725DF. Use computer use to operate it.
+App: "GGEZ Disk" (bundle id $id, at $app), a disk space analyser. Its window shows a purple "Test mode" strip; if you see a window without it, stop immediately and report that. Never launch the app yourself. It is ALREADY RUNNING on the display named AW2725DF. Use computer use to operate it.
 Artifact directory for screenshots: $out
 
 Hard rules:
@@ -41,4 +42,6 @@ PROMPT
 codex exec -m gpt-6.1-sol -c model_reasoning_effort="high" -C "$PWD" --add-dir "$out" -s danger-full-access \
   -o "$out/report.md" - < "$out/prompt.md" > "$out/log.txt" 2>&1
 cat "$out/report.md"
+# Every copy that ran must have had the test lock.
+if pgrep -lfx ".*/GGEZ Disk" ; then echo "WARNING: a copy without the test lock is running" >&2; pkill -fx ".*/GGEZ Disk"; exit 1; fi
 ls "$out"/*.png

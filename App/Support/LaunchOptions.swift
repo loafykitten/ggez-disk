@@ -44,6 +44,10 @@ struct LaunchOptions {
             }
             index += 1
         }
+        #if DEBUG
+            // A development build opened any other way, such as by double-clicking, can't change files.
+            if confinement == nil { confinement = [""] }
+        #endif
     }
 
     private static func size(_ text: String) -> CGSize? {
