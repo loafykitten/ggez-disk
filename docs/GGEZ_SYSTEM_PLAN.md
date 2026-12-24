@@ -115,16 +115,16 @@ GGEZ System.app ──XPC, both sides check the other's signature──▶ helpe
 - **Installing safely:** the app's folder can be written to by the user's other programs. The root script therefore copies the helper to a folder only root can write to **first**, checks the signature of **that copy**, and installs that.
 - **Who may connect:** only code signed with the same team and the app's identifier. The release build loses Xcode's debugging entitlement, or another program could attach to the app and borrow its identity.
 - **What this can't prevent:** a program that can use the signing key in the keychain can sign itself as the app. It would still only get the fixed jobs.
-- The parsing happens in the app, not as root.
+- Parsing happens in the app, not as root. The one exception is `fs_usage`, which prints far too much to send on, so the helper adds it up per process and file.
 
 | Job | Runs |
 |---|---|
 | `version` | – |
-| `processes`, `openFiles(on:)`, `deletedFiles`, `listeners` | the same `libproc` code the app uses |
+| `usage`, `openFiles(on:)`, `deletedFiles`, `listeners` | the same `libproc` code the app uses |
 | `backgroundItems` | `sfltool dumpbtm` |
-| `setDaemon(label, on)` | `launchctl`, only for a label found in `/Library/LaunchDaemons` or `/Library/LaunchAgents` that isn't Apple's |
+| `setDaemon(label, on)` | `launchctl`, only for a label found in `/Library/LaunchDaemons` that isn't Apple's |
 | `power` | one `powermetrics` sample |
-| `startRecording`, `readRecording`, `stopRecording` | `fs_usage`, stopped when the app disconnects or after 2 hours |
+| `startRecording`, `stopRecording` | `fs_usage`, stopped when the app disconnects or after 2 hours |
 | `measure(paths)` | adds up sizes, reads no contents |
 | `deleteSnapshot(date)` | `tmutil`, only a date in the exact format |
 
@@ -159,7 +159,9 @@ App/Tools/                one folder of views and models per tool
 | T6 | Crashes, Drive Health |
 | T7 | Permissions, Apps |
 | T8 | Archives, Over Time, administrator-only folders |
-| T9 | Astra reviews, fixes. Gemini Neon optimises the whole app. Astra reviews again, fixes |
+| T9 | **Visual review:** Computer Use goes through every tool in light and dark, small and large windows, with made-up data. Claude looks at every screenshot and fixes what's off |
+| T10 | Astra reviews, fixes until it's a green light |
+| T11 | Gemini Neon (high) optimises the whole app. Astra reviews again, fixes. A last look at the screens that changed |
 
 ## 6. Measured on this Mac (macOS 27.3.1, Xcode 27.3)
 

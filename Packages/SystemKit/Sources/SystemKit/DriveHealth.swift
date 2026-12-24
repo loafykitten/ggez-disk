@@ -1,0 +1,254 @@
+import Foundation
+import IOKit
+import ProcessKit
+
+/// A physical drive, as opposed to the volumes on it.
+public struct PhysicalDrive: Sendable, Hashable, Identifiable {
+    /// Such as "disk0".
+    public var id: String
+    public var name: String
+    public var capacity: Int64
+    public var isInternal: Bool
+    public var isSolidState: Bool
+    public var connection: String
+    /// What the drive says about itself. Many USB cases don't pass this on.
+    public var wear: Wear?
+    /// The drive's own verdict. Nil if it doesn't give one.
+    public var isFailing: Bool?
+    public var link: USBLink?
+    public var volumes: [String]
+
+    public struct Wear: Sendable, Hashable {
+        /// How much of its rated life is used. Can go above 100.
+        public var percentUsed: Int
+        public var spare: Int?
+        public var spareLimit: Int?
+        public var bytesWritten: Int64?
+        public var hoursOn: Int?
+        public var errors: Int?
+        public var unsafeShutdowns: Int?
+        public var celsius: Int?
+
+        public init(
+            percentUsed: Int, spare: Int? = nil, spareLimit: Int? = nil, bytesWritten: Int64? = nil, hoursOn: Int? = nil,
+            errors: Int? = nil, unsafeShutdowns: Int? = nil, celsius: Int? = nil
+        ) {
+            self.percentUsed = percentUsed
+            self.spare = spare
+            self.spareLimit = spareLimit
+            self.bytesWritten = bytesWritten
+            self.hoursOn = hoursOn
+            self.errors = errors
+            self.unsafeShutdowns = unsafeShutdowns
+            self.celsius = celsius
+        }
+
+        public var needsAttention: Bool {
+            percentUsed >= 90 || (errors ?? 0) > 0 || (spare ?? 100) < (spareLimit ?? 0)
+        }
+    }
+
+    public struct USBLink: Sendable, Hashable {
+        public var bitsPerSecond: Int64
+        /// The USB version the device says it's made for, such as 3.2.
+        public var version: Double
+
+        public init(bitsPerSecond: Int64, version: Double) {
+            self.bitsPerSecond = bitsPerSecond
+            self.version = version
+        }
+
+        /// Connected the way drives were twenty years ago, about 40 MB per second at best.
+        public var isSlow: Bool {
+            bitsPerSecond <= 480_000_000
+        }
+
+        /// Devices that know USB 3 say 2.1 when they had to fall back to an older connection.
+        public var couldBeFaster: Bool {
+            isSlow && version > 2.05
+        }
+    }
+
+    public init(
+        id: String, name: String, capacity: Int64, isInternal: Bool, isSolidState: Bool, connection: String,
+        wear: Wear? = nil, isFailing: Bool? = nil, link: USBLink? = nil, volumes: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.capacity = capacity
+        self.isInternal = isInternal
+        self.isSolidState = isSolidState
+        self.connection = connection
+        self.wear = wear
+        self.isFailing = isFailing
+        self.link = link
+        self.volumes = volumes
+    }
+}
+
+public struct BackupState: Sendable, Hashable {
+    /// Names of the drives Time Machine backs up to. Empty if it isn't set up.
+    public var destinations: [String]
+    public var lastBackup: Date?
+    /// Whether the date could be read, which needs Full Disk Access.
+    public var isDateKnown: Bool
+
+    public init(destinations: [String], lastBackup: Date?, isDateKnown: Bool) {
+        self.destinations = destinations
+        self.lastBackup = lastBackup
+        self.isDateKnown = isDateKnown
+    }
+}
+
+/// A saved state of the startup drive, kept by Time Machine on the drive itself.
+public struct LocalSnapshot: Sendable, Hashable, Identifiable {
+    /// "2026-12-24-130703"
+    public var id: String
+    public var date: Date
+
+    public init(id: String, date: Date) {
+        self.id = id
+        self.date = date
+    }
+}
+
+public enum DriveHealth {
+    public static func drives() async -> [PhysicalDrive] {
+        async let physical = Command.run("/usr/sbin/diskutil", ["list", "-plist", "physical"])
+        async let everything = Command.run("/usr/sbin/diskutil", ["list", "-plist"])
+        let disks = await (list(physical.data)["WholeDisks"] as? [String] ?? [])
+        let volumes = await volumes(in: list(everything.data))
+        return await withTaskGroup(of: PhysicalDrive?.self) { group in
+            for disk in disks {
+                group.addTask {
+                    let info = await Command.run("/usr/sbin/diskutil", ["info", "-plist", disk], timeout: 40)
+                    var drive = drive(disk, list(info.data))
+                    drive?.link = usbLink(of: disk)
+                    drive?.volumes = volumes[disk] ?? []
+                    return drive
+                }
+            }
+            var result: [PhysicalDrive] = []
+            for await drive in group {
+                if let drive { result.append(drive) }
+            }
+            return result.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
+        }
+    }
+
+    private static func list(_ data: Data) -> [String: Any] {
+        (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] ?? [:]
+    }
+
+    static func drive(_ id: String, _ info: [String: Any]) -> PhysicalDrive? {
+        guard let capacity = (info["TotalSize"] ?? info["Size"]) as? Int64, capacity > 0 else { return nil }
+        let name = (info["MediaName"] as? String ?? info["IORegistryEntryName"] as? String ?? id)
+        let status = info["SMARTStatus"] as? String
+        return PhysicalDrive(
+            id: id, name: name.trimmingCharacters(in: .whitespaces), capacity: capacity,
+            isInternal: info["Internal"] as? Bool ?? false, isSolidState: info["SolidState"] as? Bool ?? false,
+            connection: connection(info["BusProtocol"] as? String ?? ""),
+            wear: (info["SMARTDeviceSpecificKeysMayVaryNotGuaranteed"] as? [String: Any]).flatMap(wear),
+            isFailing: status == "Verified" ? false : status == "Failing" ? true : nil
+        )
+    }
+
+    private static func connection(_ bus: String) -> String {
+        switch bus {
+        case "Apple Fabric": "Built in"
+        case "PCI-Express": "Thunderbolt or PCIe"
+        case "": "Unknown connection"
+        default: bus
+        }
+    }
+
+    static func wear(_ keys: [String: Any]) -> PhysicalDrive.Wear? {
+        func number(_ key: String) -> Int? {
+            (keys[key] ?? keys[key + "_0"]) as? Int
+        }
+        guard let used = number("PERCENTAGE_USED") else { return nil }
+        // Counted in blocks of 1,000 × 512 bytes.
+        let written = number("DATA_UNITS_WRITTEN").flatMap { units -> Int64? in
+            let (bytes, overflow) = Int64(units).multipliedReportingOverflow(by: 512_000)
+            return overflow || units < 0 ? nil : bytes
+        }
+        // In kelvin. Zero means it isn't known.
+        let kelvin = number("TEMPERATURE") ?? 0
+        return PhysicalDrive.Wear(
+            percentUsed: used, spare: number("AVAILABLE_SPARE"), spareLimit: number("AVAILABLE_SPARE_THRESHOLD"),
+            bytesWritten: written, hoursOn: number("POWER_ON_HOURS"), errors: number("MEDIA_ERRORS"),
+            unsafeShutdowns: number("UNSAFE_SHUTDOWNS"), celsius: (200 ... 450).contains(kelvin) ? kelvin - 273 : nil
+        )
+    }
+
+    /// Names of the mounted volumes on each physical drive.
+    static func volumes(in list: [String: Any]) -> [String: [String]] {
+        var result: [String: [String]] = [:]
+        func whole(_ part: String) -> String {
+            // "disk0s2" is part of "disk0".
+            String(part.prefix(4) + part.dropFirst(4).prefix { $0.isNumber })
+        }
+        for disk in list["AllDisksAndPartitions"] as? [[String: Any]] ?? [] {
+            guard let id = disk["DeviceIdentifier"] as? String else { continue }
+            let stores = (disk["APFSPhysicalStores"] as? [[String: Any]])?.compactMap { $0["DeviceIdentifier"] as? String }
+            let parts = (disk["APFSVolumes"] as? [[String: Any]] ?? []) + (disk["Partitions"] as? [[String: Any]] ?? [])
+            for part in parts {
+                guard let name = part["VolumeName"] as? String, let place = part["MountPoint"] as? String,
+                      place == "/" || place.hasPrefix("/Volumes/")
+                else { continue }
+                result[whole(stores?.first ?? id), default: []].append(name)
+            }
+        }
+        return result
+    }
+
+    /// How fast the drive's USB connection is right now. Nil if it isn't a USB drive.
+    static func usbLink(of disk: String) -> PhysicalDrive.USBLink? {
+        let matching = IOServiceMatching("IOMedia") as NSMutableDictionary
+        matching["BSD Name"] = disk
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        func property(_ key: String) -> Int64? {
+            let options = IOOptionBits(kIORegistryIterateParents | kIORegistryIterateRecursively)
+            return (IORegistryEntrySearchCFProperty(
+                service, kIOServicePlane, key as CFString, kCFAllocatorDefault, options
+            ) as? NSNumber)?.int64Value
+        }
+        guard let speed = property("UsbLinkSpeed"), let code = property("bcdUSB") else { return nil }
+        // 0x0320 is version 3.2.
+        return PhysicalDrive.USBLink(bitsPerSecond: speed, version: Double(code >> 8) + Double((code >> 4) & 15) / 10)
+    }
+
+    // MARK: Backups
+
+    public static func backup() async -> BackupState {
+        let info = await list(Command.run("/usr/bin/tmutil", ["destinationinfo", "-X"]).data)
+        let names = (info["Destinations"] as? [[String: Any]])?.compactMap { $0["Name"] as? String } ?? []
+        let settings = FileManager.default.contents(atPath: "/Library/Preferences/com.apple.TimeMachine.plist")
+        return BackupState(
+            destinations: names, lastBackup: settings.map(list).flatMap(lastBackup), isDateKnown: settings != nil
+        )
+    }
+
+    static func lastBackup(_ settings: [String: Any]) -> Date? {
+        (settings["Destinations"] as? [[String: Any]])?
+            .flatMap { $0["SnapshotDates"] as? [Date] ?? [] }.max()
+    }
+
+    public static func snapshots() async -> [LocalSnapshot] {
+        await snapshots(Command.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"]).text)
+    }
+
+    static func snapshots(_ text: String) -> [LocalSnapshot] {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        return text.split(separator: "\n").compactMap { line in
+            guard let match = line.firstMatch(of: /com\.apple\.TimeMachine\.([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})/),
+                  let date = formatter.date(from: String(match.1))
+            else { return nil }
+            return LocalSnapshot(id: String(match.1), date: date)
+        }
+    }
+}
