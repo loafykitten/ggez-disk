@@ -39,9 +39,10 @@ extension FileTree {
     }
 
     private func largestChildren(_ node: NodeID, limit: Int) -> [NodeID] {
-        let candidates = childRange(node).filter {
-            totals[Int($0)] > 0 && !flags[Int($0)].contains(.removed)
+        var biggest = BiggestItems(limit: limit)
+        for child in childRange(node) where totals[Int(child)] > 0 && !flags[Int(child)].contains(.removed) {
+            biggest.add(child, in: self)
         }
-        return Array(candidates.sorted { totals[Int($0)] > totals[Int($1)] }.prefix(limit))
+        return biggest.sorted(in: self)
     }
 }

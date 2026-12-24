@@ -78,7 +78,18 @@ final class Basket {
         }
     }
 
-    private(set) var items: [Item] = []
+    private nonisolated struct ItemKey: Hashable {
+        var scan: UUID
+        var node: NodeID
+    }
+
+    private(set) var items: [Item] = [] {
+        didSet {
+            itemKeys = Set(items.map { ItemKey(scan: $0.scan, node: $0.node) })
+        }
+    }
+
+    private var itemKeys: Set<ItemKey> = []
     /// Goes up when the user empties the Basket, so additions still being checked are dropped too.
     @ObservationIgnored private var emptyCount = 0
     private(set) var estimate = FreedEstimate()
@@ -119,7 +130,8 @@ final class Basket {
     // MARK: Collecting
 
     func contains(_ node: NodeID, in session: ScanSession) -> Bool {
-        items.contains { $0.node == node && $0.scan == session.snapshot?.scan }
+        guard let scan = session.snapshot?.scan else { return false }
+        return itemKeys.contains(ItemKey(scan: scan, node: node))
     }
 
     func add(_ nodes: [NodeID], from session: ScanSession) {

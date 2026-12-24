@@ -15,10 +15,13 @@ final nonisolated class CancelFlag: Sendable {
 }
 
 /// Runs heavy work off the main thread. Cancelling the calling task raises the flag for the work.
-nonisolated func inBackground<T: Sendable>(_ work: @escaping @Sendable (CancelFlag) -> T) async -> T {
+nonisolated func inBackground<T: Sendable>(
+    priority: TaskPriority = .userInitiated,
+    _ work: @escaping @Sendable (CancelFlag) -> T
+) async -> T {
     let flag = CancelFlag()
     return await withTaskCancellationHandler {
-        await Task.detached(priority: .userInitiated) { work(flag) }.value
+        await Task.detached(priority: priority) { work(flag) }.value
     } onCancel: {
         flag.set()
     }

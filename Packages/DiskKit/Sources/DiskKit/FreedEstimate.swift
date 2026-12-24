@@ -133,7 +133,18 @@ public extension FileTree {
     /// Drops items that are inside another item in the list, and duplicates.
     func withoutNested(_ nodes: some Sequence<NodeID>) -> [NodeID] {
         let chosen = Set(nodes)
-        return chosen.filter { node in !ancestors(node).contains(where: chosen.contains) }.sorted()
+        return chosen.filter { !hasAncestor(of: $0, in: chosen) }.sorted()
+    }
+
+    func hasAncestor(of node: NodeID, in set: Set<NodeID>) -> Bool {
+        guard !set.isEmpty else { return false }
+        var current = node
+        while current != Self.root {
+            let parent = parents[Int(current)]
+            if set.contains(parent) { return true }
+            current = parent
+        }
+        return false
     }
 
     /// Calls `body` for the item and everything inside it, skipping removed items.

@@ -39,6 +39,8 @@ public struct FileTree: Sendable {
         /// Couldn't be listed although it should have been: an error, or the user's own folder without
         /// permission to read it.
         public static let hasFailed = Flags(rawValue: 1 << 9)
+        /// This node has an entry in `shared`, so `sharedStorage(_:)` only searches when set.
+        static let hasSharedEntry = Flags(rawValue: 1 << 10)
     }
 
     public static let root: NodeID = 0
@@ -76,6 +78,7 @@ public struct FileTree: Sendable {
         var node: NodeID
         var linkCount: UInt32
         var cloneCount: UInt32
+        var owner: NodeID = 0
     }
 
     var shared: ContiguousArray<SharedStorage> = []
@@ -166,13 +169,40 @@ public struct FileTree: Sendable {
     public func sortedBySize(_ nodes: [NodeID]) -> [NodeID] {
         nodes.sorted { a, b in
             let sizeA = totals[Int(a)], sizeB = totals[Int(b)]
-            return sizeA != sizeB ? sizeA > sizeB : nameBytes(a).lexicographicallyPrecedes(nameBytes(b))
+            return sizeA != sizeB ? sizeA > sizeB : namePrecedes(a, b)
         }
     }
 
     func nameBytes(_ node: NodeID) -> ArraySlice<UInt8> {
         let start = Int(nameOffsets[Int(node)])
-        return ArraySlice(names[start ..< start + Int(nameLengths[Int(node)])])
+        return names[start ..< start + Int(nameLengths[Int(node)])]
+    }
+
+    /// Compares raw UTF-8 names of two nodes without copying.
+    func namePrecedes(_ a: NodeID, _ b: NodeID) -> Bool {
+        let startA = Int(nameOffsets[Int(a)]), lenA = Int(nameLengths[Int(a)])
+        let startB = Int(nameOffsets[Int(b)]), lenB = Int(nameLengths[Int(b)])
+        return names.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return false }
+            let common = min(lenA, lenB)
+            if common > 0 {
+                let cmp = memcmp(base + startA, base + startB, common)
+                if cmp != 0 { return cmp < 0 }
+            }
+            return lenA < lenB
+        }
+    }
+
+    /// Checks whether a node's raw UTF-8 name equals `utf8` without allocating.
+    func nameEquals(_ node: NodeID, _ utf8: UnsafeBufferPointer<UInt8>) -> Bool {
+        let len = Int(nameLengths[Int(node)])
+        guard len == utf8.count else { return false }
+        if len == 0 { return true }
+        let start = Int(nameOffsets[Int(node)])
+        return names.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress, let other = utf8.baseAddress else { return false }
+            return memcmp(base + start, other, len) == 0
+        }
     }
 
     /// The name as stored on disk.
@@ -222,8 +252,15 @@ public struct FileTree: Sendable {
         guard path.hasPrefix(prefix) else { return nil }
         var current = Self.root
         for part in path.dropFirst(prefix.count).split(separator: "/") {
-            let wanted = Array(part.utf8)
-            guard let next = children(current).first(where: { nameBytes($0).elementsEqual(wanted) }) else { return nil }
+            let wanted = part.utf8
+            var found: NodeID?
+            for child in childRange(current) where !flags[Int(child)].contains(.removed) {
+                if Int(nameLengths[Int(child)]) == wanted.count, nameBytes(child).elementsEqual(wanted) {
+                    found = child
+                    break
+                }
+            }
+            guard let next = found else { return nil }
             current = next
         }
         return current
@@ -241,7 +278,7 @@ public struct FileTree: Sendable {
     /// The biggest few children, without sorting all of them.
     public func biggestChildren(_ node: NodeID, limit: Int) -> [NodeID] {
         var biggest = BiggestItems(limit: limit)
-        for child in children(node) where totals[Int(child)] > 0 {
+        for child in childRange(node) where !flags[Int(child)].contains(.removed) && totals[Int(child)] > 0 {
             biggest.add(child, in: self)
         }
         return biggest.sorted(in: self)
@@ -261,6 +298,7 @@ public struct FileTree: Sendable {
     }
 
     func sharedStorage(_ node: NodeID) -> SharedStorage? {
+        guard flags[Int(node)].contains(.hasSharedEntry) else { return nil }
         var low = 0, high = shared.count
         while low < high {
             let middle = (low + high) / 2
@@ -271,11 +309,11 @@ public struct FileTree: Sendable {
 
     /// For a shared copy, the entry whose size is being counted instead.
     public func countedCopy(of node: NodeID) -> NodeID? {
-        guard flags(node).contains(.sharedCopy), let info = sharedStorage(node) else { return nil }
-        let key = shareKey(info)
-        return shared.first {
-            !flags[Int($0.node)].contains(.removed) && !flags[Int($0.node)].contains(.sharedCopy) && shareKey($0) == key
-        }?.node
+        guard flags(node).contains(.sharedCopy), let info = sharedStorage(node),
+              info.owner != Self.root, !flags[Int(info.owner)].contains(.removed),
+              !flags[Int(info.owner)].contains(.sharedCopy)
+        else { return nil }
+        return info.owner
     }
 
     /// Folders that couldn't be listed.
@@ -310,21 +348,34 @@ public struct FileTree: Sendable {
             items.append(item)
         }
 
+        mutating func reset() {
+            items.removeAll(keepingCapacity: items.capacity <= 2048)
+            nameEnds.removeAll(keepingCapacity: nameEnds.capacity <= 2048)
+            names.removeAll(keepingCapacity: names.capacity <= 65536)
+        }
+
         func name(_ index: Int) -> ArraySlice<UInt8> {
             names[(index == 0 ? 0 : nameEnds[index - 1]) ..< nameEnds[index]]
         }
     }
 
     /// The name must already be at the end of `names`.
-    private mutating func append(_ item: NewItem, nameLength: Int, parent: NodeID) {
+    private mutating func append(_ item: NewItem, nameOffset: UInt32, nameLength: Int, parent: NodeID) {
         let node = NodeID(kinds.count)
+        let isShared = item.linkCount > 1 || item.cloneCount > 1
+        var itemFlags = item.flags
+        if isShared {
+            itemFlags.insert(.hasSharedEntry)
+        } else {
+            itemFlags.remove(.hasSharedEntry)
+        }
         parents.append(parent)
         firstChildren.append(0)
         childCounts.append(0)
-        nameOffsets.append(UInt32(names.count - nameLength))
+        nameOffsets.append(nameOffset)
         nameLengths.append(UInt16(nameLength))
         kinds.append(item.kind)
-        flags.append(item.flags)
+        flags.append(itemFlags)
         logicalSizes.append(item.logicalSize)
         allocatedSizes.append(item.allocatedSize)
         privateSizes.append(item.privateSize)
@@ -334,11 +385,15 @@ public struct FileTree: Sendable {
         totals.append(item.kind == .directory ? 0 : item.allocatedSize)
         itemCounts.append(0)
         newest.append(item.modified)
-        if item.linkCount > 1 || item.cloneCount > 1 {
+        if isShared {
             shared.append(SharedStorage(
                 node: node, linkCount: item.linkCount, cloneCount: item.cloneCount
             ))
         }
+    }
+
+    private mutating func append(_ item: NewItem, nameLength: Int, parent: NodeID) {
+        append(item, nameOffset: UInt32(names.count - nameLength), nameLength: nameLength, parent: parent)
     }
 
     /// Adds all of a folder's children at once. Returns the ID of the first.
@@ -347,10 +402,16 @@ public struct FileTree: Sendable {
         let first = NodeID(kinds.count)
         firstChildren[Int(folder)] = first
         childCounts[Int(folder)] = UInt32(batch.items.count)
-        for (index, item) in batch.items.enumerated() {
-            let name = batch.name(index)
-            names.append(contentsOf: name)
-            append(item, nameLength: name.count, parent: folder)
+        let baseNameOffset = names.count
+        names.append(contentsOf: batch.names)
+        var previousEnd = 0
+        for index in batch.items.indices {
+            let end = batch.nameEnds[index]
+            append(
+                batch.items[index], nameOffset: UInt32(baseNameOffset + previousEnd),
+                nameLength: end - previousEnd, parent: folder
+            )
+            previousEnd = end
         }
         return first
     }
@@ -520,6 +581,7 @@ public struct FileTree: Sendable {
                 info.cloneCount = cloneCount
                 privateSizes[index] = 0 // Fully shared now, so nothing is certain to come back.
             }
+            flags[index].insert(.hasSharedEntry)
             known[node] = info
         }
         shared = ContiguousArray(known.values.sorted { $0.node < $1.node })
@@ -527,44 +589,6 @@ public struct FileTree: Sendable {
 
     func canStore(names more: Int) -> Bool {
         names.count + more < Int(UInt32.max)
-    }
-
-    /// Parents come before children, so one forward pass spreads removal downwards.
-    private mutating func spreadRemoval() {
-        for index in 1 ..< max(1, count) where flags[Int(parents[index])].contains(.removed) {
-            flags[index].insert(.removed)
-        }
-    }
-
-    /// Recomputes everything derived: removed subtrees, owners of shared storage, and folder totals.
-    mutating func refresh() {
-        spreadRemoval()
-        chooseOwners()
-        for index in 0 ..< count {
-            let own = kinds[index] == .directory || flags[index].contains(.sharedCopy) ? 0 : allocatedSizes[index]
-            totals[index] = own
-            itemCounts[index] = 0
-            newest[index] = kinds[index] == .directory ? 0 : modified[index]
-            if flags[index].contains(.unreadable) {
-                flags[index].insert(.incomplete)
-            } else {
-                flags[index].remove(.incomplete)
-            }
-        }
-        // Children come after parents, so one backward pass adds everything up.
-        for index in stride(from: count - 1, to: 0, by: -1) where !flags[index].contains(.removed) {
-            let parent = Int(parents[index])
-            totals[parent] += totals[index]
-            if kinds[index] != .synthetic {
-                itemCounts[parent] += itemCounts[index] + 1
-            }
-            if newest[index] > newest[parent] { newest[parent] = newest[index] }
-            if flags[index].contains(.incomplete) { flags[parent].insert(.incomplete) }
-        }
-        // An empty folder has nothing newer inside, so use its own date.
-        for index in 0 ..< count where newest[index] == 0 {
-            newest[index] = modified[index]
-        }
     }
 
     enum ShareKey: Hashable {
@@ -576,52 +600,6 @@ public struct FileTree: Sendable {
         // Hardlinks to a cloned file have its clone ID too, so clone groups cover both.
         info.cloneCount > 1 && cloneIDs[Int(info.node)] != 0
             ? .clone(cloneIDs[Int(info.node)]) : .link(fileIDs[Int(info.node)])
-    }
-
-    /// Picks which entry of each shared group is counted: the one with the smallest path, so that
-    /// the answer doesn't depend on the order the scan happened to find them in.
-    private mutating func chooseOwners() {
-        var owners: [ShareKey: NodeID] = [:]
-        owners.reserveCapacity(shared.count / 2)
-        for info in shared where !flags[Int(info.node)].contains(.removed) {
-            let key = shareKey(info)
-            if let current = owners[key] {
-                if pathPrecedes(info.node, current) { owners[key] = info.node }
-            } else {
-                owners[key] = info.node
-            }
-        }
-        for info in shared where !flags[Int(info.node)].contains(.removed) {
-            if owners[shareKey(info)] == info.node {
-                flags[Int(info.node)].remove(.sharedCopy)
-            } else {
-                flags[Int(info.node)].insert(.sharedCopy)
-            }
-        }
-    }
-
-    private func pathPrecedes(_ a: NodeID, _ b: NodeID) -> Bool {
-        // Climb to the level where the two paths split, then compare names there.
-        var left = a, right = b
-        var depthA = depth(a), depthB = depth(b)
-        let shallowerFirst = depthA < depthB
-        while depthA > depthB {
-            left = parents[Int(left)]
-            depthA -= 1
-        }
-        while depthB > depthA {
-            right = parents[Int(right)]
-            depthB -= 1
-        }
-        if left == right { return shallowerFirst }
-        while parents[Int(left)] != parents[Int(right)] {
-            left = parents[Int(left)]
-            right = parents[Int(right)]
-        }
-        // A folder's name is followed by "/" in the full path, which sorts after characters like "-".
-        let slash = [UInt8(ascii: "/")]
-        return (nameBytes(left) + (left == a ? [] : slash))
-            .lexicographicallyPrecedes(nameBytes(right) + (right == b ? [] : slash))
     }
 
     public func depth(_ node: NodeID) -> Int {

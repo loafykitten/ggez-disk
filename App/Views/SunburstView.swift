@@ -5,18 +5,28 @@ import SwiftUI
 ///
 /// Both are drawn in the outer chart's coordinates and seen through a window that closes in on
 /// the inner folder's slice, so the same data stays in the same place while it grows.
-struct SunburstZoom {
+struct SunburstZoom: Equatable {
     var outer: SunburstLayout
     var inner: SunburstLayout
     var anchor: SunburstLayout.Segment
     var isZoomingIn: Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.outer.id == rhs.outer.id && lhs.inner.id == rhs.inner.id
+            && lhs.anchor == rhs.anchor && lhs.isZoomingIn == rhs.isZoomingIn
+    }
 }
 
-private struct SunburstCanvas: View, Animatable {
+private struct SunburstCanvas: View, Animatable, Equatable {
     var layout: SunburstLayout
     var zoom: SunburstZoom?
     nonisolated var progress: Double
     var palette: Palette
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.layout.id == rhs.layout.id && lhs.zoom == rhs.zoom
+            && lhs.progress == rhs.progress && lhs.palette.isDark == rhs.palette.isDark
+    }
 
     nonisolated var animatableData: Double {
         get { progress }
@@ -168,6 +178,7 @@ struct SunburstView: View {
             let side = min(proxy.size.width, proxy.size.height)
             ZStack {
                 SunburstCanvas(layout: layout, zoom: zoom, progress: progress, palette: palette)
+                    .equatable()
                 if zoom == nil { highlight }
                 centerLabel(radius: side / 2 * SunburstGeometry.center * scale)
                     .animation(.smooth(duration: 0.42), value: scale)
@@ -199,7 +210,7 @@ struct SunburstView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chart of \(tree.name(layout.root)), \(layout.totalSize.formattedSize)")
         .accessibilityChildren {
-            ForEach(layout.segments.filter { $0.ring == 1 && $0.style != .merged }, id: \.node) { segment in
+            ForEach(layout.topRingSegments, id: \.node) { segment in
                 Button(accessibilityText(segment)) { activate(segment) }
             }
         }

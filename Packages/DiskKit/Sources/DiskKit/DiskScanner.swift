@@ -66,6 +66,7 @@ public final class DiskScanner: Sendable {
         var tree: FileTree
         var queue: [Folder] = []
         var active = 0
+        var waiters = 0
         /// Taken from the queue, with nothing recorded yet.
         var inProgress: Set<NodeID> = []
         var progress = ScanProgress()
@@ -75,13 +76,14 @@ public final class DiskScanner: Sendable {
     }
 
     public let rootPath: String
+    private let fileSystem: FileSystemID
     private let synthetic: [SyntheticItem]
     private let workerCount: Int
     private let state: Mutex<State>
     private let condition = NSCondition()
     private let cancelled = Atomic<Bool>(false)
     private let started = Atomic<Bool>(false)
-    private let opening = OpenTracker()
+    private let opening: OpenTracker
     private let onOpen: (@Sendable (String) -> Void)?
 
     /// `onOpen` runs right before each folder is opened, for tests that need a folder to be slow.
@@ -94,6 +96,7 @@ public final class DiskScanner: Sendable {
         defer { free(resolved) }
         rootPath = String(cString: resolved)
         workerCount = max(1, workers)
+        opening = OpenTracker(workers: workerCount)
         self.synthetic = synthetic
         self.onOpen = onOpen
 
@@ -102,9 +105,10 @@ public final class DiskScanner: Sendable {
         defer { close(descriptor) }
         var identity = ggez_identity()
         guard ggez_identify(descriptor, &identity) == 0 else { throw .cannotOpen(path: path, code: errno) }
+        fileSystem = FileSystemID(identity)
 
         let tree = FileTree(
-            rootPath: rootPath, fileSystem: FileSystemID(identity), rootFileID: identity.file_id
+            rootPath: rootPath, fileSystem: fileSystem, rootFileID: identity.file_id
         )
         state = Mutex(State(tree: tree, queue: [
             Folder(node: FileTree.root, path: rootPath, fileID: identity.file_id, anchor: FileTree.root, depth: 0),
@@ -151,10 +155,10 @@ public final class DiskScanner: Sendable {
         let clock = ContinuousClock()
         let start = clock.now
         let group = DispatchGroup()
-        for _ in 0 ..< workerCount {
+        for worker in 0 ..< workerCount {
             group.enter()
             let thread = Thread { [self] in
-                work()
+                work(worker: worker)
                 group.leave()
             }
             thread.stackSize = 1 << 20
@@ -210,18 +214,24 @@ public final class DiskScanner: Sendable {
     /// Records are at least this long, which bounds how many fit in a buffer.
     private static let smallestRecord = 64
 
-    private func work() {
+    private func work(worker: Int) {
         let buffer = UnsafeMutableRawPointer.allocate(byteCount: Self.bufferSize, alignment: 8)
         let entries = UnsafeMutablePointer<ggez_entry>.allocate(capacity: Self.bufferSize / Self.smallestRecord)
         defer {
             buffer.deallocate()
             entries.deallocate()
         }
+        var listing = Listing()
+        var folderIndices: [Int] = []
+        var folderPaths: [String] = []
         while let folder = nextFolder() {
-            autoreleasepool {
-                let listing = list(folder, buffer: buffer, entries: entries)
-                finish(folder, listing)
-            }
+            list(folder, worker: worker, buffer: buffer, entries: entries, into: &listing)
+            finish(folder, &listing, folderIndices: &folderIndices, folderPaths: &folderPaths)
+            // Release oversized scratch buffers and previous path strings before the next open,
+            // which may block indefinitely on a macOS permission prompt.
+            listing.reset()
+            folderIndices.removeAll(keepingCapacity: folderIndices.capacity <= 512)
+            folderPaths.removeAll(keepingCapacity: folderPaths.capacity <= 512)
         }
     }
 
@@ -229,17 +239,20 @@ public final class DiskScanner: Sendable {
         condition.lock()
         defer { condition.unlock() }
         while true {
-            if cancelled.load(ordering: .relaxed) || state.withLock({ $0.tooLarge }) {
+            if cancelled.load(ordering: .relaxed) {
                 condition.broadcast()
                 return nil
             }
             let (folder, finished) = state.withLock { state -> (Folder?, Bool) in
+                if state.tooLarge { return (nil, true) }
                 if let folder = state.queue.popLast() {
                     state.active += 1
                     state.inProgress.insert(folder.node)
                     return (folder, false)
                 }
-                return (nil, state.active == 0)
+                if state.active == 0 { return (nil, true) }
+                state.waiters += 1
+                return (nil, false)
             }
             if let folder { return folder }
             if finished {
@@ -247,18 +260,19 @@ public final class DiskScanner: Sendable {
                 return nil
             }
             condition.wait()
+            state.withLock { $0.waiters -= 1 }
         }
     }
 
     private func list(
-        _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>
-    ) -> Listing {
-        var listing = Listing()
-        opening.begin(folder.node, path: folder.path)
+        _ folder: Folder, worker: Int, buffer: UnsafeMutableRawPointer,
+        entries: UnsafeMutablePointer<ggez_entry>, into listing: inout Listing
+    ) {
+        opening.begin(worker: worker, path: folder.path)
         onOpen?(folder.path)
         let descriptor = ggez_open_directory(folder.path)
         let code = errno
-        opening.end(folder.node)
+        opening.end(worker: worker)
         guard descriptor >= 0 else {
             listing.problem = switch code {
             case ENOENT: .vanished
@@ -268,7 +282,7 @@ public final class DiskScanner: Sendable {
             case EACCES: Self.isOwnedByUser(folder.path) ? .unreadable : .noPermission
             default: .unreadable
             }
-            return listing
+            return
         }
         defer { close(descriptor) }
 
@@ -276,43 +290,41 @@ public final class DiskScanner: Sendable {
         var identity = ggez_identity()
         guard ggez_identify(descriptor, &identity) == 0 else {
             listing.problem = .unreadable
-            return listing
+            return
         }
-        let fileSystem = state.withLock { $0.tree.fileSystem }
         guard FileSystemID(identity) == fileSystem else {
             listing.problem = .otherVolume
-            return listing
+            return
         }
         if let expected = folder.fileID, expected != identity.file_id {
             listing.problem = .unreadable
-            return listing
+            return
         }
 
         while !cancelled.load(ordering: .relaxed) {
             let count = ggez_read_batch(descriptor, buffer, Self.bufferSize)
-            if count == 0 { return listing }
+            if count == 0 { return }
             if count < 0 {
                 if errno == ENOTSUP || errno == EINVAL, listing.batch.items.isEmpty {
                     listSlowly(descriptor, into: &listing)
                 } else {
                     listing.problem = .unreadable
                 }
-                return listing
+                return
             }
             guard Int(count) <= Self.bufferSize / Self.smallestRecord,
                   ggez_decode_batch(buffer, Self.bufferSize, count, entries) == count
             else {
                 listing.problem = .unreadable
-                return listing
+                return
             }
             for index in 0 ..< Int(count) {
                 add(entries[index], to: &listing)
             }
             // `finish` turns this into a "too large" result before anything overflows.
-            if listing.batch.items.count > Self.maximumItems { return listing }
+            if listing.batch.items.count > Self.maximumItems { return }
         }
         listing.problem = .unreadable // Cancelled part-way, so the listing isn't whole.
-        return listing
     }
 
     private static func isOwnedByUser(_ path: String) -> Bool {
@@ -339,75 +351,109 @@ public final class DiskScanner: Sendable {
         if result != 0 { listing.problem = .unreadable }
     }
 
-    private func finish(_ folder: Folder, _ listing: Listing) {
-        var listing = listing
+    private func finish(
+        _ folder: Folder, _ listing: inout Listing, folderIndices: inout [Int], folderPaths: inout [String]
+    ) {
         if folder.node == FileTree.root {
             for item in synthetic {
                 listing.batch.add(.init(kind: .synthetic), name: Array(item.name.utf8))
             }
         }
-        let batch = listing.batch
-        let folders = batch.items.indices.filter {
-            batch.items[$0].kind == .directory && !batch.items[$0].flags.contains(.mountPoint)
-        }
-        // Built before taking the lock, because making strings is the slow part.
         let prefix = folder.path == "/" ? "/" : folder.path + "/"
-        let paths = folders.map { prefix + String(decoding: batch.name($0), as: UTF8.self) }
         var bytes: Int64 = 0
         var files = 0
-        for item in batch.items where item.kind != .directory && item.kind != .synthetic {
-            bytes += item.allocatedSize
-            files += 1
+        var folderCount = 0
+        let batch = listing.batch
+        for index in batch.items.indices {
+            let item = batch.items[index]
+            if item.kind == .directory {
+                folderCount += 1
+                if !item.flags.contains(.mountPoint) {
+                    folderIndices.append(index)
+                    folderPaths.append(prefix + String(decoding: batch.name(index), as: UTF8.self))
+                }
+            } else if item.kind != .synthetic {
+                bytes += item.allocatedSize
+                files += 1
+            }
         }
-        let folderCount = batch.items.count { $0.kind == .directory }
 
         condition.lock()
-        state.withLock { state in
-            guard !state.isAbandoned else { return }
+        let wake = state.withLock { state -> Int in
+            guard !state.isAbandoned else { return 0 }
             state.active -= 1
             state.inProgress.remove(folder.node)
             state.progress.files += files
             state.progress.folders += folderCount
             state.progress.bytes += bytes
             state.progress.currentPath = folder.path
-            switch listing.problem {
-            case .unreadable, .isPrivate, .noPermission:
-                if listing.problem == .isPrivate { state.tree.setFlag(.isPrivate, on: folder.node) }
-                if listing.problem == .unreadable { state.tree.setFlag(.hasFailed, on: folder.node) }
-                state.tree.setFlag(.unreadable, on: folder.node)
-                state.progress.unreadable += 1
-            case .otherVolume: state.tree.setFlag(.mountPoint, on: folder.node)
-            case .vanished: state.tree.setFlag(.removed, on: folder.node)
-            case nil: break
-            }
-            guard !batch.items.isEmpty else { return }
-            if state.tree.count + batch.items.count > Self.maximumItems
-                || !state.tree.canStore(names: batch.names.count)
-            {
-                state.tooLarge = true
-                state.tree.setFlag(.unreadable, on: folder.node)
-                return
-            }
-            let first = state.tree.appendChildren(batch, to: folder.node)
-            state.tree.addToPreview(bytes, from: folder.anchor)
-            guard !state.tooLarge else { return }
-            let depth = folder.depth + 1
-            for (index, path) in zip(folders, paths) {
-                let node = first + NodeID(index)
-                state.queue.append(Folder(
-                    node: node, path: path, fileID: batch.items[index].fileID == 0 ? nil : batch.items[index].fileID,
-                    anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth
-                ))
-            }
+            Self.recordProblem(listing.problem, on: folder.node, in: &state)
+            let addedCount = Self.enqueueChildren(
+                of: folder, batch: batch, bytes: bytes,
+                folderIndices: folderIndices, folderPaths: folderPaths, in: &state
+            )
+            guard state.waiters > 0 else { return 0 }
+            if state.tooLarge || (state.active == 0 && state.queue.isEmpty) || addedCount > 1 { return 2 }
+            return addedCount == 1 ? 1 : 0
         }
-        condition.broadcast()
+        if wake == 1 {
+            condition.signal()
+        } else if wake == 2 {
+            condition.broadcast()
+        }
         condition.unlock()
+    }
+
+    private static func recordProblem(_ problem: Listing.Problem?, on node: NodeID, in state: inout State) {
+        switch problem {
+        case .unreadable, .isPrivate, .noPermission:
+            if problem == .isPrivate { state.tree.setFlag(.isPrivate, on: node) }
+            if problem == .unreadable { state.tree.setFlag(.hasFailed, on: node) }
+            state.tree.setFlag(.unreadable, on: node)
+            state.progress.unreadable += 1
+        case .otherVolume: state.tree.setFlag(.mountPoint, on: node)
+        case .vanished: state.tree.setFlag(.removed, on: node)
+        case nil: break
+        }
+    }
+
+    private static func enqueueChildren(
+        of folder: Folder, batch: FileTree.Batch, bytes: Int64,
+        folderIndices: [Int], folderPaths: [String], in state: inout State
+    ) -> Int {
+        guard !batch.items.isEmpty else { return 0 }
+        if state.tree.count + batch.items.count > maximumItems
+            || !state.tree.canStore(names: batch.names.count)
+        {
+            state.tooLarge = true
+            state.tree.setFlag(.unreadable, on: folder.node)
+            return 0
+        }
+        let first = state.tree.appendChildren(batch, to: folder.node)
+        state.tree.addToPreview(bytes, from: folder.anchor)
+        guard !state.tooLarge else { return 0 }
+        let depth = folder.depth + 1
+        for i in folderIndices.indices {
+            let index = folderIndices[i]
+            let node = first + NodeID(index)
+            let fileID = batch.items[index].fileID
+            state.queue.append(Folder(
+                node: node, path: folderPaths[i], fileID: fileID == 0 ? nil : fileID,
+                anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth
+            ))
+        }
+        return folderIndices.count
     }
 }
 
 private struct Listing {
     var batch = FileTree.Batch()
     var problem: Problem?
+
+    mutating func reset() {
+        batch.reset()
+        problem = nil
+    }
 
     enum Problem {
         case unreadable, isPrivate, noPermission, vanished, otherVolume

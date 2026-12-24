@@ -73,12 +73,22 @@ struct SunburstTests {
 
     @Test func `contents limit long lists`() {
         var tree = FileTree(rootPath: "/r")
-        tree.appendChildren((0 ..< 1000).map { item("f\($0)", 10) }, to: 0)
+        tree.appendChildren((0 ..< 1000).map { item("f\($0)", $0 < 200 ? Int64($0 % 5) : 0) }, to: 0)
         tree.refresh()
+        tree.remove([1, 2, 3], released: false)
         let contents = FolderContents(tree: tree, folder: 0)
-        #expect(contents.rows.count == 300)
-        #expect(contents.hiddenCount == 700)
-        #expect(contents.hiddenSize == 7000)
-        #expect(FolderContents(tree: tree, folder: 0, showAll: true).rows.count == 1000)
+        let expected = tree.childrenBySize(0)
+        #expect(contents.rows == Array(expected.prefix(300)))
+        #expect(contents.hiddenCount == expected.count - 300)
+        #expect(contents.hiddenSize == expected.dropFirst(300).reduce(0) { $0 + tree.size($1) })
+        #expect(FolderContents(tree: tree, folder: 0, showAll: true).rows == expected)
+    }
+
+    @Test func `segment lookup matches linear scan`() {
+        let layout = SunburstLayout(tree: tree(), root: 0)
+        for segment in layout.segments where segment.style != .merged {
+            #expect(layout.segment(for: segment.node) == segment)
+        }
+        #expect(layout.topRingSegments == layout.segments.filter { $0.ring == 1 && $0.style != .merged })
     }
 }

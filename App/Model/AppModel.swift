@@ -51,7 +51,10 @@ final class AppModel {
         if let existing = sessions[target] { return existing }
         let session = ScanSession(target: target, volume: volume(for: target))
         let policy = basket.policy
-        session.isAllowed = { policy.refusal(for: $0) == nil }
+        session.makeDisplayFilter = { root in
+            let filter = policy.makeDisplayFilter(forRoot: root)
+            return { filter.allows($0) }
+        }
         session.onTreeReplaced = { [weak self] in self?.basket.refresh(target) }
         sessions[target] = session
         return session

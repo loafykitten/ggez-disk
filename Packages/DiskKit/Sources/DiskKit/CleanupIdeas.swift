@@ -145,15 +145,19 @@ public extension CleanupIdea {
         in tree: FileTree, now: Date = .now, mapper: PathMapper = .system, isAllowed: (NodeID) -> Bool = { _ in true }
     ) -> [CleanupIdea] {
         let finder = IdeaFinder(tree: tree, now: now, mapper: mapper)
-        // What the information cards cover is handled somewhere else, so no other idea may offer it.
-        var claimed = Set(rules.filter { $0.safety == .information }.flatMap { finder.nodes(for: $0.match) })
+        var infoMatches: [String: [NodeID]] = [:]
+        var claimed = Set<NodeID>()
+        for rule in rules where rule.safety == .information {
+            let found = finder.nodes(for: rule)
+            infoMatches[rule.id] = found
+            claimed.formUnion(found)
+        }
         return rules.compactMap { rule in
-            var nodes = finder.nodes(for: rule.match).filter { tree.size($0) > 0 }
+            var nodes = (infoMatches[rule.id] ?? finder.nodes(for: rule)).filter { tree.size($0) > 0 }
             if rule.safety != .information {
                 nodes = nodes.filter { node in
                     // The first idea that covers something is the most specific one.
-                    !claimed.contains(node) && !tree.ancestors(node)
-                        .contains(where: claimed.contains) && isAllowed(node)
+                    !claimed.contains(node) && !tree.hasAncestor(of: node, in: claimed) && isAllowed(node)
                 }
                 claimed.formUnion(nodes)
             }
@@ -172,114 +176,238 @@ private struct IdeaFinder {
     let tree: FileTree
     let now: Date
     let mapper: PathMapper
+    let homes: [String]
+    let isRootManaged: Bool
+    let scanned: [String: [NodeID]]
 
-    /// Home folders covered by this scan, with the part of the path below them that is scanned.
-    private var homes: [String] {
+    private static let managedPlaces = ["/Applications", "/Library", "/System", "/opt", "/usr", "/private"]
+    private static let installerExtFallback: Set<String> = ["pkg", "xip"]
+    private static let installerExtKeys: Set<SmallASCIIKey> = Set(
+        installerExtFallback.compactMap(SmallASCIIKey.init(lowercasedASCII:))
+    )
+    private static let diskImageExtFallback: Set<String> = ["dmg", "iso"]
+    private static let diskImageExtKeys: Set<SmallASCIIKey> = Set(
+        diskImageExtFallback.compactMap(SmallASCIIKey.init(lowercasedASCII:))
+    )
+    private static let vmExtFallback: Set<String> = ["vmdk", "qcow2", "vdi", "vhdx", "utm", "vmwarevm", "pvm"]
+    private static let vmExtKeys: Set<SmallASCIIKey> = Set(
+        vmExtFallback.compactMap(SmallASCIIKey.init(lowercasedASCII:))
+    )
+
+    private static let nodeModulesBytes = Array("node_modules".utf8)
+    private static let packageJsonBytes = Array("package.json".utf8)
+    private static let targetBytes = Array("target".utf8)
+    private static let cargoTomlBytes = Array("Cargo.toml".utf8)
+    private static let downloadsBytes = Array("Downloads".utf8)
+    private static let dockerRawBytes = Array("Docker.raw".utf8)
+
+    init(tree: FileTree, now: Date, mapper: PathMapper) {
+        self.tree = tree
+        self.now = now
+        self.mapper = mapper
         let root = mapper.finderPath(tree.rootPath)
         let parts = root.split(separator: "/")
+        isRootManaged = Self.managedPlaces.contains { root == $0 || root.hasPrefix($0 + "/") }
+            || (parts.count > 2 && parts[0] == "Users" && parts[2] == "Library")
+            || FileTree.isInsidePackage(root)
+
         if root == "/" {
-            guard let users = tree.node(at: child(of: tree.rootPath, "Users")) else { return [] }
-            return tree.children(users).filter(tree.isDirectory).map(tree.path)
+            let usersPath = tree.rootPath == "/" ? "/Users" : tree.rootPath + "/Users"
+            if let users = tree.node(at: usersPath) {
+                homes = tree.children(users).filter(tree.isDirectory).map(tree.path)
+            } else {
+                homes = []
+            }
+        } else if parts.first == "Users", parts.count == 1 {
+            homes = tree.children(FileTree.root).filter(tree.isDirectory).map(tree.path)
+        } else if parts.first == "Users", parts.count >= 2 {
+            homes = ["/Users/" + parts[1]]
+        } else {
+            homes = []
         }
-        if parts.first == "Users", parts.count == 1 {
-            return tree.children(FileTree.root).filter(tree.isDirectory).map(tree.path)
-        }
-        if parts.first == "Users", parts.count >= 2 { return ["/Users/" + parts[1]] }
-        return []
+
+        scanned = Self.scanTree(tree: tree, now: now, mapper: mapper, homes: homes, isRootManaged: isRootManaged)
     }
 
-    private func child(of path: String, _ name: String) -> String {
-        path == "/" ? "/" + name : path + "/" + name
-    }
-
-    func nodes(for match: IdeaRule.Match) -> [NodeID] {
-        switch match {
+    func nodes(for rule: IdeaRule) -> [NodeID] {
+        if let found = scanned[rule.id] { return found }
+        switch rule.match {
         case let .insideHome(folders, except):
             return homes.flatMap { home in
-                folders.compactMap { tree.node(at: home + "/" + $0) }.flatMap(tree.children).filter { node in
-                    let name = tree.rawName(node)
-                    return !except.contains(where: name.hasPrefix)
+                folders.compactMap { tree.node(at: home + "/" + $0) }.flatMap { folder in
+                    tree.children(folder).filter { node in
+                        let name = tree.rawName(node)
+                        return !except.contains(where: name.hasPrefix)
+                    }
                 }
             }
         case let .homeItems(items):
             return homes.flatMap { home in items.compactMap { tree.node(at: home + "/" + $0) } }
-        case let .folder(name, companion):
-            // Scanning a folder inside an app or library shows nothing that marks it as one.
-            if isRootManaged { return [] }
-            let managed = managedFolders()
-            return matching(isExcluded: { managed.contains($0) || tree.isPackage($0) }) { node in
-                tree.isDirectory(node) && hasName(node, name) && tree.parent(node).map { parent in
-                    tree.children(parent).contains { !tree.isDirectory($0) && hasName($0, companion) }
-                } == true
+        default:
+            return []
+        }
+    }
+
+    private struct ScanState {
+        let tree: FileTree
+        let mapper: PathMapper
+        let isRootManaged: Bool
+        let managed: Set<NodeID>
+        let oldCutoff: UInt32?
+        var nodeModules: [NodeID] = []
+        var rustTarget: [NodeID] = []
+        var installers: [NodeID] = []
+        var diskImages: [NodeID] = []
+        var virtualMachines: [NodeID] = []
+        var oldCandidates = BiggestItems(limit: 200)
+        var trash: [NodeID] = []
+
+        mutating func visitDirectory(_ node: NodeID, index: Int, parent: NodeID, parentMask: UInt8) -> UInt8 {
+            var myMask = parentMask & ~0x40
+            let len = Int(tree.nameLengths[index])
+            if tree.isPackage(node) { myMask |= 0x03 }
+            if (myMask & 0x01) == 0, managed.contains(node) { myMask |= 0x01 }
+
+            if (myMask & 0x20) == 0, tree.isTrashName(node) {
+                myMask |= 0x20
+                trash.append(node)
             }
-        case let .files(extensions, folder):
-            return matching { node in
-                !tree.isDirectory(node) && tree.parent(node).map { hasName($0, folder) } == true
-                    && extensions.contains(tree.fileExtension(node))
+            if len == 9, IdeaFinder.hasName(node, IdeaFinder.downloadsBytes, in: tree) {
+                myMask |= 0x40
             }
-        case let .named(names, extensions, minimum):
-            return matching { node in
-                tree.size(node) >= minimum
-                    && (names.contains(tree.rawName(node)) || extensions.contains(tree.fileExtension(node)))
+            if !isRootManaged, (myMask & 0x01) == 0 {
+                if (myMask & 0x04) == 0, len == 12,
+                   IdeaFinder.hasName(node, IdeaFinder.nodeModulesBytes, in: tree),
+                   IdeaFinder.hasNonDirChild(parent, named: IdeaFinder.packageJsonBytes, in: tree)
+                {
+                    myMask |= 0x04
+                    nodeModules.append(node)
+                }
+                if (myMask & 0x08) == 0, len == 6,
+                   IdeaFinder.hasName(node, IdeaFinder.targetBytes, in: tree),
+                   IdeaFinder.hasNonDirChild(parent, named: IdeaFinder.cargoTomlBytes, in: tree)
+                {
+                    myMask |= 0x08
+                    rustTarget.append(node)
+                }
             }
-        case let .oldFiles(minimum):
-            if isRootManaged { return [] }
-            var query = LargestQuery()
-            query.subject = .files
-            query.minimumSize = minimum
-            query.unmodifiedSince = Calendar.current.date(byAdding: .year, value: -1, to: now)
-            return tree.largest(query) { node in
-                // Apps and libraries are old because they're finished, not because they're forgotten.
+            if (myMask & 0x10) == 0, tree.totals[index] >= 500_000_000,
+               IdeaFinder.isVirtualMachine(node, nameLength: len, in: tree)
+            {
+                myMask |= 0x10
+                virtualMachines.append(node)
+            }
+            return myMask
+        }
+
+        mutating func visitFile(_ node: NodeID, index: Int, flag: FileTree.Flags, parentMask: UInt8) {
+            if (parentMask & 0x40) != 0 {
+                if tree.hasExtension(
+                    node, keys: IdeaFinder.installerExtKeys, fallback: IdeaFinder.installerExtFallback
+                ) {
+                    installers.append(node)
+                } else if tree.hasExtension(
+                    node, keys: IdeaFinder.diskImageExtKeys, fallback: IdeaFinder.diskImageExtFallback
+                ) {
+                    diskImages.append(node)
+                }
+            }
+            let total = tree.totals[index]
+            if (parentMask & 0x10) == 0, total >= 500_000_000,
+               IdeaFinder.isVirtualMachine(node, nameLength: Int(tree.nameLengths[index]), in: tree)
+            {
+                virtualMachines.append(node)
+            }
+            if !isRootManaged, (parentMask & 0x22) == 0, total >= 100_000_000,
+               let oldCutoff, tree.newest[index] > 0, tree.newest[index] < oldCutoff,
+               !flag.contains(.incomplete)
+            {
+                if oldCandidates.isFull, total < oldCandidates.threshold { return }
                 let path = mapper.finderPath(tree.path(node))
-                return !tree.isPackage(node) && !path.contains("/Library/") && !path.hasPrefix("/Applications/")
-                    && !path.hasPrefix("/private/") && !path.hasPrefix("/usr/") && !path.hasPrefix("/opt/")
-            }
-        case .trash:
-            return matching { node in
-                tree.isDirectory(node) && (hasName(node, ".Trash") || hasName(node, ".Trashes"))
+                if !path.contains("/Library/"), !path.hasPrefix("/Applications/"),
+                   !path.hasPrefix("/private/"), !path.hasPrefix("/usr/"), !path.hasPrefix("/opt/")
+                {
+                    oldCandidates.add(node, in: tree)
+                }
             }
         }
     }
 
-    /// Apps and libraries contain project-like folders that they need to work.
-    private func managedFolders() -> Set<NodeID> {
-        Set(Self.managedPlaces.compactMap { tree.node(atFinderPath: $0, mapper: mapper) }
-            + homes.compactMap { tree.node(at: $0 + "/Library") })
-    }
+    /// Runs all full-tree rules in a single linear pass over the tree.
+    private static func scanTree(
+        tree: FileTree, now: Date, mapper: PathMapper, homes: [String], isRootManaged: Bool
+    ) -> [String: [NodeID]] {
+        let n = tree.count
+        guard n > 1 else {
+            return [
+                "node-modules": [], "rust-target": [], "installers": [], "disk-images": [],
+                "virtual-machines": [], "old-files": [], "trash": [],
+            ]
+        }
 
-    private static let managedPlaces = ["/Applications", "/Library", "/System", "/opt", "/usr", "/private"]
+        let managed: Set<NodeID> = isRootManaged ? [] : Set(
+            managedPlaces.compactMap { tree.node(atFinderPath: $0, mapper: mapper) }
+                + homes.compactMap { tree.node(at: $0 + "/Library") }
+        )
+        let oldCutoff = Calendar.current.date(byAdding: .year, value: -1, to: now)
+            .map { UInt32(clamping: Int64($0.timeIntervalSince1970)) }
 
-    private var isRootManaged: Bool {
-        let root = mapper.finderPath(tree.rootPath)
-        let parts = root.split(separator: "/")
-        return Self.managedPlaces.contains { root == $0 || root.hasPrefix($0 + "/") }
-            || (parts.count > 2 && parts[0] == "Users" && parts[2] == "Library")
-            || FileTree.isInsidePackage(root)
-    }
+        // Bitmask per directory propagated to descendants:
+        // 0x01: inside managed or package, 0x02: inside package, 0x04: inside node_modules,
+        // 0x08: inside rust target, 0x10: inside VM, 0x20: inside trash, 0x40: Downloads dir (not propagated).
+        var masks = [UInt8](repeating: 0, count: n)
+        if tree.isDirectory(FileTree.root), Self.hasName(FileTree.root, downloadsBytes, in: tree) {
+            masks[0] = 0x40
+        }
 
-    private func hasName(_ node: NodeID, _ name: String) -> Bool {
-        Int(tree.nameLengths[Int(node)]) == name.utf8.count && tree.nameBytes(node).elementsEqual(name.utf8)
-    }
-
-    /// Checks every item, but doesn't look inside something that already matched.
-    private func matching(
-        isExcluded: (NodeID) -> Bool = { _ in false }, _ test: (NodeID) -> Bool
-    ) -> [NodeID] {
-        var result: [NodeID] = []
-        var isInside = [Bool](repeating: false, count: tree.count)
-        for index in 1 ..< max(1, tree.count) {
+        var state = ScanState(
+            tree: tree, mapper: mapper, isRootManaged: isRootManaged, managed: managed, oldCutoff: oldCutoff
+        )
+        for index in 1 ..< n {
+            let flag = tree.flags[index]
+            if flag.contains(.removed) { continue }
+            let kind = tree.kinds[index]
+            if kind == .synthetic { continue }
             let node = NodeID(index)
-            if tree.isRemoved(node) || tree.kind(node) == .synthetic { continue }
-            if isInside[Int(tree.parents[index])] {
-                isInside[index] = true
-            } else if isExcluded(node) {
-                isInside[index] = true
-            } else if test(node) {
-                isInside[index] = true
-                result.append(node)
+            let parent = tree.parents[index]
+            let parentMask = masks[Int(parent)]
+            if kind == .directory {
+                masks[index] = state.visitDirectory(node, index: index, parent: parent, parentMask: parentMask)
+            } else {
+                state.visitFile(node, index: index, flag: flag, parentMask: parentMask)
             }
         }
-        return result
+
+        return [
+            "node-modules": state.nodeModules,
+            "rust-target": state.rustTarget,
+            "installers": state.installers,
+            "disk-images": state.diskImages,
+            "virtual-machines": state.virtualMachines,
+            "old-files": state.oldCandidates.sorted(in: tree),
+            "trash": state.trash,
+        ]
+    }
+
+    private static func isVirtualMachine(_ node: NodeID, nameLength: Int, in tree: FileTree) -> Bool {
+        (nameLength == 10 && hasName(node, dockerRawBytes, in: tree))
+            || tree.hasExtension(node, keys: vmExtKeys, fallback: vmExtFallback)
+    }
+
+    private static func hasName(_ node: NodeID, _ target: [UInt8], in tree: FileTree) -> Bool {
+        target.withUnsafeBufferPointer { tree.nameEquals(node, $0) }
+    }
+
+    private static func hasNonDirChild(_ folder: NodeID, named target: [UInt8], in tree: FileTree) -> Bool {
+        target.withUnsafeBufferPointer { buf in
+            for child in tree.childRange(folder) {
+                let idx = Int(child)
+                if !tree.flags[idx].contains(.removed), tree.kinds[idx] != .directory, tree.nameEquals(child, buf) {
+                    return true
+                }
+            }
+            return false
+        }
     }
 }
 

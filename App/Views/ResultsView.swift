@@ -235,11 +235,7 @@ struct ItemRow: View {
                     badges
                     Spacer(minLength: 6)
                     if tree.kind(node) != .synthetic {
-                        BasketButton(
-                            session: session,
-                            node: node,
-                            isVisible: session.hovered == node || session.selection == [node]
-                        )
+                        RowBasketButton(session: session, node: node)
                     }
                     Text(tree.shownSize(node)).monospacedDigit().foregroundStyle(.secondary)
                 }
@@ -251,9 +247,7 @@ struct ItemRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 4)
-        .background {
-            if session.hovered == node { RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.06)) }
-        }
+        .background { RowHoverBackground(session: session, node: node) }
         .contentShape(.rect)
         .onHover { inside in
             if inside { session.hovered = node } else if session.hovered == node { session.hovered = nil }
@@ -291,6 +285,32 @@ struct ItemRow: View {
         .buttonStyle(.plain)
         .help(text)
         .popover(isPresented: $showsInfo) { Text(text).frame(width: 280, alignment: .leading).padding(14) }
+    }
+}
+
+/// Isolates hover observation so moving the pointer doesn't re-render every row's body.
+private struct RowHoverBackground: View {
+    let session: ScanSession
+    let node: NodeID
+
+    var body: some View {
+        if session.hovered == node {
+            RoundedRectangle(cornerRadius: 7).fill(.primary.opacity(0.06))
+        }
+    }
+}
+
+/// Isolates hover and selection observation for the row's Basket button.
+private struct RowBasketButton: View {
+    let session: ScanSession
+    let node: NodeID
+
+    var body: some View {
+        BasketButton(
+            session: session,
+            node: node,
+            isVisible: session.hovered == node || session.selection == [node]
+        )
     }
 }
 

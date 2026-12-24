@@ -96,6 +96,25 @@ struct ScannerTests {
         }
     }
 
+    @Test func `identify distinguishes root and data volume`() {
+        let rootFD = ggez_open_directory("/")
+        let dataFD = ggez_open_directory(PathMapper.dataVolume)
+        guard rootFD >= 0, dataFD >= 0 else {
+            if rootFD >= 0 { close(rootFD) }
+            if dataFD >= 0 { close(dataFD) }
+            return
+        }
+        defer {
+            close(rootFD)
+            close(dataFD)
+        }
+        var rootID = ggez_identity()
+        var dataID = ggez_identity()
+        #expect(ggez_identify(rootFD, &rootID) == 0)
+        #expect(ggez_identify(dataFD, &dataID) == 0)
+        #expect(FileSystemID(rootID) != FileSystemID(dataID))
+    }
+
     @Test func `swapped for A link is not followed`() throws {
         try withTemporaryFolder { folder in
             let real = folder.appending(path: "real"), link = folder.appending(path: "root/link")

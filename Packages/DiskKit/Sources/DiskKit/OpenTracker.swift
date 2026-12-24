@@ -11,19 +11,36 @@ final class OpenTracker: Sendable {
         var started: ContinuousClock.Instant
     }
 
-    private let attempts = Mutex<[NodeID: Attempt]>([:])
-
-    func begin(_ node: NodeID, path: String, at now: ContinuousClock.Instant = .now) {
-        attempts.withLock { $0[node] = Attempt(path: path, started: now) }
+    private final class Slot: Sendable {
+        let attempt = Mutex<Attempt?>(nil)
     }
 
-    func end(_ node: NodeID) {
-        _ = attempts.withLock { $0.removeValue(forKey: node) }
+    private let slots: [Slot]
+
+    init(workers: Int) {
+        slots = (0 ..< max(1, workers)).map { _ in Slot() }
+    }
+
+    func begin(worker: Int, path: String, at now: ContinuousClock.Instant = .now) {
+        slots[worker].attempt.withLock { $0 = Attempt(path: path, started: now) }
+    }
+
+    func end(worker: Int) {
+        slots[worker].attempt.withLock { $0 = nil }
     }
 
     /// The folder that has been waiting longest, if that's at least this long.
     func waiting(atLeast limit: Duration, now: ContinuousClock.Instant = .now) -> String? {
-        let oldest = attempts.withLock { $0.values.min { $0.started < $1.started } }
+        var oldest: Attempt?
+        for slot in slots {
+            if let attempt = slot.attempt.withLock({ $0 }) {
+                if let current = oldest {
+                    if attempt.started < current.started { oldest = attempt }
+                } else {
+                    oldest = attempt
+                }
+            }
+        }
         guard let oldest, now - oldest.started >= limit else { return nil }
         return oldest.path
     }

@@ -34,9 +34,13 @@ extension FileOperations {
 
         let copied: Listing.Entry
         let published: String
+        let ioBuffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 4 << 20, alignment: 16384)
+        defer { ioBuffer.deallocate() }
         do throws(OperationError) {
             // 2. Each file is hashed while copying and read back from the drive to compare.
-            copied = try copy(listing.root, from: parent, to: staging, keepsPermissions: plan.keepsPermissions)
+            copied = try copy(
+                listing.root, from: parent, to: staging, keepsPermissions: plan.keepsPermissions, buffer: ioBuffer
+            )
             hook?(.copied, item.path)
             try flush(staging)
             try confirm(copied, named: item.name, in: staging)
@@ -140,7 +144,8 @@ extension FileOperations {
 
     /// Copies one item with everything inside. Returns a record of the verified copy.
     private func copy(
-        _ entry: Listing.Entry, from source: Descriptor, to target: Descriptor, keepsPermissions: Bool
+        _ entry: Listing.Entry, from source: Descriptor, to target: Descriptor, keepsPermissions: Bool,
+        buffer: UnsafeMutableRawBufferPointer
     ) throws(OperationError) -> Listing.Entry {
         if isCancelled { throw .cancelled }
         guard try entry.isSameItem(as: source.info(of: entry.name)) else { throw .changed }
@@ -152,7 +157,9 @@ extension FileOperations {
             guard try entry.isSameItem(as: from.info()) else { throw .changed }
             children.reserveCapacity(entry.children.count)
             for child in entry.children {
-                try children.append(copy(child, from: from, to: into, keepsPermissions: keepsPermissions))
+                try children.append(
+                    copy(child, from: from, to: into, keepsPermissions: keepsPermissions, buffer: buffer)
+                )
             }
             // Last, because adding files would change the folder's date.
             try copyMetadata(from: from, to: into, name: entry.name, keepsPermissions: keepsPermissions)
@@ -166,7 +173,7 @@ extension FileOperations {
             let into = try Descriptor(openat(target.raw, entry.name, O_RDONLY | O_SYMLINK | O_CLOEXEC))
             try copyAttributes(from: from, to: into, name: entry.name)
         case S_IFREG:
-            try copyFile(entry, from: source, to: target, keepsPermissions: keepsPermissions)
+            try copyFile(entry, from: source, to: target, keepsPermissions: keepsPermissions, buffer: buffer)
         default:
             throw .unsupported("This contains special system files that can't be copied.")
         }
@@ -183,7 +190,8 @@ extension FileOperations {
     }
 
     private func copyFile(
-        _ entry: Listing.Entry, from source: Descriptor, to target: Descriptor, keepsPermissions: Bool
+        _ entry: Listing.Entry, from source: Descriptor, to target: Descriptor, keepsPermissions: Bool,
+        buffer: UnsafeMutableRawBufferPointer
     ) throws(OperationError) {
         let input = try Descriptor(openat(source.raw, entry.name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK))
         guard try entry.isSameItem(as: input.info()) else { throw .changed }
@@ -196,7 +204,7 @@ extension FileOperations {
         }
 
         update { $0.phase = .copying }
-        let written = try read(input, count: entry.size) { offset, bytes throws(OperationError) in
+        let written = try read(input, count: entry.size, buffer: buffer) { offset, bytes throws(OperationError) in
             try write(bytes, to: output, at: offset)
         }
         guard ftruncate(output.raw, entry.size) == 0 else { throw .from(errno: errno) }
@@ -204,16 +212,15 @@ extension FileOperations {
         guard fsync(output.raw) == 0 else { throw .from(errno: errno) }
 
         update { $0.phase = .verifying }
-        let stored = try read(output, count: entry.size) { _, _ in }
+        let stored = try read(output, count: entry.size, buffer: buffer) { _, _ in }
         guard written == stored else { throw .copyMismatch(entry.name) }
     }
 
     /// Reads exactly `count` bytes in order and returns their hash.
     private func read(
-        _ file: Descriptor, count: Int64, _ body: (Int64, UnsafeRawBufferPointer) throws(OperationError) -> Void
+        _ file: Descriptor, count: Int64, buffer: UnsafeMutableRawBufferPointer,
+        _ body: (Int64, UnsafeRawBufferPointer) throws(OperationError) -> Void
     ) throws(OperationError) -> SHA256.Digest {
-        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 4 << 20, alignment: 16384)
-        defer { buffer.deallocate() }
         var hash = SHA256()
         var offset: Int64 = 0
         while true {
@@ -235,11 +242,34 @@ extension FileOperations {
         return hash.finalize()
     }
 
+    private static func isAllZero(_ bytes: UnsafeRawBufferPointer) -> Bool {
+        guard let base = bytes.baseAddress else { return true }
+        let count = bytes.count
+        var offset = 0
+        while offset + 32 <= count {
+            let a = base.loadUnaligned(fromByteOffset: offset, as: UInt64.self)
+            let b = base.loadUnaligned(fromByteOffset: offset + 8, as: UInt64.self)
+            let c = base.loadUnaligned(fromByteOffset: offset + 16, as: UInt64.self)
+            let d = base.loadUnaligned(fromByteOffset: offset + 24, as: UInt64.self)
+            if (a | b | c | d) != 0 { return false }
+            offset += 32
+        }
+        while offset + 8 <= count {
+            if base.loadUnaligned(fromByteOffset: offset, as: UInt64.self) != 0 { return false }
+            offset += 8
+        }
+        while offset < count {
+            if bytes[offset] != 0 { return false }
+            offset += 1
+        }
+        return true
+    }
+
     private func write(
         _ bytes: UnsafeRawBufferPointer, to file: Descriptor, at offset: Int64
     ) throws(OperationError) {
         // Leave long runs of zeros unwritten, so sparse files stay small where the drive allows it.
-        if bytes.count >= 1 << 16, bytes.allSatisfy({ $0 == 0 }) { return }
+        if bytes.count >= 1 << 16, Self.isAllZero(bytes) { return }
         var done = 0
         while done < bytes.count {
             let length = pwrite(file.raw, bytes.baseAddress! + done, bytes.count - done, offset + Int64(done))

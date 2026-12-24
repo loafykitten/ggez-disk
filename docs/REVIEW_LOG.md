@@ -117,3 +117,13 @@ A scan now says so when macOS hasn't opened a folder for three seconds, and name
 **789 unreadable folders (reported by the user).** The Full Disk Access check looked for a file that newer macOS versions don't have, so the app never offered the setup screen. It now tries several places. macOS privacy (`EPERM`), folders of the system or another account (`EACCES`), and real problems, such as being locked out of one's own folder, are told apart. Only the first and last are brought to the user's attention.
 
 **What grew since last time.** Three reviews, 16 findings, all fixed. The important ones: one big file replacing another looked like no change; data that was moved, or counted at another copy, looked like growth; two drives with the same name shared a history; saves could be lost or land out of order; the total used the sum of files instead of what macOS measures. The last two fixes (displayed sizes after a move, growth next to a copy that became the owner) have tests but weren't reviewed again.
+
+## Speed pass
+
+Same results with less work: one pass for all cleanup ideas, a heap instead of repeated sorting for the largest items, protected paths prepared once, fewer locks and wake-ups while scanning, and less redrawing in lists and the chart. Lists shown on screen use a short-lived snapshot of mounted drives (`DisplayFilter`); every file operation still checks live.
+
+Compared with the previous version on 120 random trees (2.1 million values: totals, largest, search, ideas, charts, comparisons, removal, rescans) with no differences. On a million items, cleanup ideas went from 82 to 12 ms, largest folders from 20 to 6 ms, and the check for 3,000 paths from 307 to 22 ms. Scan speed is about the same.
+
+**Bug fixed along the way.** Swift reads "/" and a following accent as one character, so a name starting with a combining mark could slip past a protected folder (`/usr/◌́x`). Paths are now compared byte by byte.
+
+One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can briefly offer something that a drive was mounted into a moment ago (the operation refuses it), a removed item no longer knows its counted copy (never shown), equal sizes in the live preview are now ordered by name, and an app's changed icon shows after the next scan. The app's views were built and reviewed but not operated with Computer Use.

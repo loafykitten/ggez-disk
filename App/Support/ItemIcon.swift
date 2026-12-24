@@ -6,6 +6,15 @@ import UniformTypeIdentifiers
 @MainActor
 enum ItemIcon {
     private static var byType: [String: NSImage] = [:]
+    private static let appIcons: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    static func clearAppIcons() {
+        appIcons.removeAllObjects()
+    }
 
     static func image(for node: NodeID, in tree: FileTree) -> NSImage {
         let name = tree.rawName(node)
@@ -14,7 +23,16 @@ enum ItemIcon {
         case .directory where suffix.isEmpty: return cached("folder") { .folder }
         case .directory:
             // Apps and other packages have their own icon.
-            if suffix == "app" { return NSWorkspace.shared.icon(forFile: tree.path(node)) }
+            if suffix == "app" {
+                let path = tree.path(node)
+                let modified = tree.lastModified(node)?.timeIntervalSince1970 ?? 0
+                let key = "\(tree.fileSystem.first):\(tree.fileSystem.second):\(tree.fileID(node)):\(modified):\(path)"
+                    as NSString
+                if let cached = appIcons.object(forKey: key) { return cached }
+                let icon = NSWorkspace.shared.icon(forFile: path)
+                appIcons.setObject(icon, forKey: key)
+                return icon
+            }
             return cached("d." + suffix) { UTType(filenameExtension: suffix, conformingTo: .package) ?? .folder }
         case .symlink: return cached("link") { .symbolicLink }
         case .synthetic: return cached("volume") { .internalDrive }

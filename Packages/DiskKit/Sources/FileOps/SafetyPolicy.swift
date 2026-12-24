@@ -45,6 +45,15 @@ public struct SafetyPolicy: Sendable {
     private let homes: [String]
     private let mapper: PathMapper
 
+    // Precomputed canonical forms of static and init-time rules so repeated checks avoid string churn.
+    private let canonicalUsrLocal: String
+    private let canonicalKept: Set<String>
+    private let canonicalSealed: [String]
+    private let canonicalHomes: [String]
+    private let canonicalHomeKept: Set<String>
+    private let canonicalHomeSealed: [String]
+    private let canonicalOwnApp: String
+
     /// Off limits, along with everything inside.
     private static let sealed = [
         "/System", "/bin", "/sbin", "/usr", "/cores", "/dev", "/private/var/db", "/private/var/vm",
@@ -73,6 +82,23 @@ public struct SafetyPolicy: Sendable {
         ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems", ".vol",
         ".com.apple.timemachine.donotpresent", "Backups.backupdb",
     ]
+    private static let canonicalKeptInHomeSuffixes: Set<String> = Set(keptInHome.map { $0.lowercased() })
+    private static let canonicalSealedInHomeSuffixes: [String] = sealedInHome.map { $0.lowercased() }
+    private static let canonicalSealedOnDrive: Set<String> = Set(sealedOnDrive.map { $0.lowercased() })
+
+    /// Snapshot of mount points and app location for fast batch filtering of UI display lists.
+    /// Never used for actual file operations, which always query the file system live.
+    public struct DisplayFilter: Sendable {
+        let policy: SafetyPolicy
+        let mounts: [String]
+        let nestedMounts: [String]
+        let rootMount: String?
+        let runningApp: String?
+
+        public func allows(_ path: String) -> Bool {
+            policy.refusal(for: path, snapshot: self) == nil
+        }
+    }
 
     /// `confinement`: when set, nothing outside these folders may be changed. If any of them is
     /// empty or invalid, nothing may be changed at all.
@@ -80,8 +106,10 @@ public struct SafetyPolicy: Sendable {
         confinement: [String]? = nil, ownApp: String? = nil, homes: [String]? = nil, mapper: PathMapper = .system
     ) {
         self.mapper = mapper
-        self.ownApp = ownApp ?? Bundle.main.bundlePath
-        self.homes = homes ?? Self.accountHomes()
+        let resolvedOwnApp = ownApp ?? Bundle.main.bundlePath
+        let resolvedHomes = homes ?? Self.accountHomes()
+        self.ownApp = resolvedOwnApp
+        self.homes = resolvedHomes
         self.confinement = confinement.map { paths in
             let areas = paths.compactMap { path -> Area? in
                 guard !path.isEmpty, let resolved = Self.resolved(path), resolved != "/" else { return nil }
@@ -89,6 +117,39 @@ public struct SafetyPolicy: Sendable {
             }
             return areas.count == paths.count ? areas : []
         }
+
+        func canon(_ path: String) -> String {
+            Self.canonicalize(path, mapper: mapper)
+        }
+        canonicalUsrLocal = canon("/usr/local")
+        canonicalKept = Set(Self.kept.map(canon))
+        canonicalSealed = Self.sealed.map(canon)
+        canonicalHomes = resolvedHomes.map(canon)
+        var homeKept = Set<String>()
+        var homeSealed: [String] = []
+        for home in resolvedHomes {
+            for suffix in Self.keptInHome {
+                homeKept.insert(canon(home + suffix))
+            }
+            for suffix in Self.sealedInHome {
+                homeSealed.append(canon(home + suffix))
+            }
+        }
+        canonicalHomeKept = homeKept
+        canonicalHomeSealed = homeSealed
+        canonicalOwnApp = canon(resolvedOwnApp)
+    }
+
+    /// Creates a short-lived filter for UI ranking/cleanup queries on one scanned tree.
+    public func makeDisplayFilter(forRoot rootPath: String) -> DisplayFilter {
+        var info = statfs()
+        let rootMount: String? = statfs(rootPath, &info) == 0 ? canonical(Self.mountPoint(of: info)) : nil
+        let mounts = Self.mountPoints().map(canonical).sorted { $0.utf8.count > $1.utf8.count }
+        let nestedMounts = rootMount.map { root in mounts.filter { isInside($0, root) } } ?? []
+        let app = Self.runningApp().map(canonical)
+        return DisplayFilter(
+            policy: self, mounts: mounts, nestedMounts: nestedMounts, rootMount: rootMount, runningApp: app
+        )
     }
 
     private static func area(_ path: String) -> Area? {
@@ -115,28 +176,40 @@ public struct SafetyPolicy: Sendable {
 
     /// Returns why the item can't be touched, or nil if it can.
     public func refusal(for path: String) -> Refusal? {
+        refusal(for: path, snapshot: nil)
+    }
+
+    private func refusal(for path: String, snapshot: DisplayFilter?) -> Refusal? {
         let parts = path.split(separator: "/", omittingEmptySubsequences: false)
         guard path.hasPrefix("/"), !path.contains("\0"), path == "/" || !path.hasSuffix("/"),
               !parts.dropFirst().contains(where: { $0 == "." || $0 == ".." }),
               path == "/" || !parts.dropFirst().contains("")
         else { return .notAbsolute }
 
-        if let refusal = driveRefusal(path) { return refusal }
-
         // Everything below compares one spelling, ignoring case and accents' encodings.
         let item = canonical(path)
+        if let refusal = driveRefusal(path, item: item, snapshot: snapshot) { return refusal }
+
         if let refusal = trashRefusal(item) { return refusal }
-        if Self.kept.contains(where: { canonical($0) == item }) { return .standardFolder }
-        for sealed in Self.sealed.map(canonical) {
+        if canonicalKept.contains(item) { return .standardFolder }
+        for sealed in canonicalSealed {
             // Below /usr/local is the user's, although /usr is not.
-            if item == sealed || isInside(item, sealed), !isInside(item, canonical("/usr/local")) { return .systemItem }
+            if item == sealed || isInside(item, sealed), !isInside(item, canonicalUsrLocal) { return .systemItem }
             if isInside(sealed, item) { return .containsProtected }
         }
         if let refusal = homeRefusal(item) { return refusal }
 
         // The app may have been moved in Finder since it started.
-        for app in [ownApp, Self.runningApp()].compactMap(\.self).map(canonical) where !app.isEmpty {
-            if item == app || isInside(item, app) || isInside(app, item) { return .thisApp }
+        if !canonicalOwnApp.isEmpty,
+           item == canonicalOwnApp || isInside(item, canonicalOwnApp) || isInside(canonicalOwnApp, item)
+        {
+            return .thisApp
+        }
+        let liveApp = snapshot != nil ? snapshot?.runningApp : Self.runningApp().map(canonical)
+        if let app = liveApp, !app.isEmpty, app != canonicalOwnApp,
+           item == app || isInside(item, app) || isInside(app, item)
+        {
+            return .thisApp
         }
         return confinementRefusal(path)
     }
@@ -146,8 +219,8 @@ public struct SafetyPolicy: Sendable {
         guard folder.hasPrefix("/"), !folder.split(separator: "/").contains(where: { $0 == "." || $0 == ".." })
         else { return .notAbsolute }
         let item = canonical(folder)
-        for sealed in Self.sealed.map(canonical)
-            where (item == sealed || isInside(item, sealed)) && !isInside(item, canonical("/usr/local"))
+        for sealed in canonicalSealed
+            where (item == sealed || isInside(item, sealed)) && !isInside(item, canonicalUsrLocal)
         {
             return .systemItem
         }
@@ -157,39 +230,74 @@ public struct SafetyPolicy: Sendable {
 
     // MARK: Rules
 
-    private func driveRefusal(_ path: String) -> Refusal? {
-        let item = canonical(path)
-        if item.hasPrefix("/volumes/"), item.split(separator: "/").count == 2 { return .driveItself }
-        var info = statfs()
-        guard statfs(path, &info) == 0 else {
-            // Gone or unreadable. The operation itself will report that.
-            return path.split(separator: "/").count <= 1 ? .driveItself : nil
+    private func driveRefusal(_ path: String, item: String, snapshot: DisplayFilter?) -> Refusal? {
+        if item.hasPrefix("/volumes/"), !item.utf8.dropFirst(9).contains(UInt8(ascii: "/")) { return .driveItself }
+        let mount: String
+        let mounts: [String]
+        if let snapshot {
+            mounts = snapshot.mounts
+            if let rootMount = snapshot.rootMount, item == rootMount || isInside(item, rootMount),
+               !snapshot.nestedMounts.contains(where: { item == $0 || isInside(item, $0) })
+            {
+                mount = rootMount
+            } else {
+                var info = statfs()
+                guard statfs(path, &info) == 0 else {
+                    return path.split(separator: "/").count <= 1 ? .driveItself : nil
+                }
+                mount = canonical(Self.mountPoint(of: info))
+            }
+        } else {
+            var info = statfs()
+            guard statfs(path, &info) == 0 else {
+                // Gone or unreadable. The operation itself will report that.
+                return path.split(separator: "/").count <= 1 ? .driveItself : nil
+            }
+            mount = canonical(Self.mountPoint(of: info))
+            mounts = Self.mountPoints().map(canonical)
         }
-        let mount = canonical(Self.mountPoint(of: info))
         if item == mount { return item == "/" ? .standardFolder : .driveItself }
-        for other in Self.mountPoints() where isInside(canonical(other), item) {
+        for other in mounts where isInside(other, item) {
             // The Data volume is "inside" /System/Volumes, which has its own rule.
             return .containsDrive
         }
-        let top = isInside(item, mount) ? String(item.dropFirst(mount == "/" ? 1 : mount.count + 1)) : ""
-        let first = top.split(separator: "/").first.map(String.init) ?? ""
-        return Self.sealedOnDrive.contains { $0.lowercased() == first } ? .systemItem : nil
+        if isInside(item, mount) {
+            let utf8 = item.utf8
+            let start = utf8.index(utf8.startIndex, offsetBy: mount == "/" ? 1 : mount.utf8.count + 1)
+            let rest = utf8[start...]
+            let end = rest.firstIndex(of: UInt8(ascii: "/")) ?? rest.endIndex
+            if let first = String(rest[..<end]), Self.canonicalSealedOnDrive.contains(first) {
+                return .systemItem
+            }
+        }
+        return nil
     }
 
     private func trashRefusal(_ item: String) -> Refusal? {
-        let parts = item.split(separator: "/")
-        return parts.contains(".trash") || parts.contains(".trashes") ? .alreadyInTrash : nil
+        for part in item.split(separator: "/") where part == ".trash" || part == ".trashes" {
+            return .alreadyInTrash
+        }
+        return nil
     }
 
     private func homeRefusal(_ item: String) -> Refusal? {
-        let parts = item.split(separator: "/")
-        var candidates = homes.map(canonical)
-        if parts.count >= 2, parts[0] == "users" { candidates.append("/users/" + parts[1]) }
-        for home in candidates {
-            if isInside(home, item) { return .containsProtected }
-            if Self.keptInHome.contains(where: { canonical(home + $0) == item }) { return .standardFolder }
-            for sealed in Self.sealedInHome.map({ canonical(home + $0) }) {
-                if item == sealed || isInside(item, sealed) { return .systemItem }
+        for home in canonicalHomes where isInside(home, item) {
+            return .containsProtected
+        }
+        if canonicalHomeKept.contains(item) { return .standardFolder }
+        for sealed in canonicalHomeSealed where item == sealed || isInside(item, sealed) {
+            return .systemItem
+        }
+        if item.hasPrefix("/users/") {
+            let afterUsers = item.dropFirst(7)
+            if let slash = afterUsers.firstIndex(of: "/") {
+                let suffix = String(afterUsers[slash...])
+                if Self.canonicalKeptInHomeSuffixes.contains(suffix) { return .standardFolder }
+                for sealed in Self.canonicalSealedInHomeSuffixes where suffix == sealed || isInside(suffix, sealed) {
+                    return .systemItem
+                }
+            } else if !afterUsers.isEmpty {
+                return .standardFolder
             }
         }
         return nil
@@ -214,11 +322,46 @@ public struct SafetyPolicy: Sendable {
     // MARK: Helpers
 
     private func canonical(_ path: String) -> String {
-        mapper.finderPath(path).precomposedStringWithCanonicalMapping.lowercased()
+        Self.canonicalize(path, mapper: mapper)
+    }
+
+    private static func canonicalize(_ path: String, mapper: PathMapper) -> String {
+        let mapped = mapper.finderPath(path)
+        var hasUpper = false
+        var isASCII = true
+        for byte in mapped.utf8 {
+            if byte >= 0x80 {
+                isASCII = false
+                break
+            }
+            if byte >= 0x41, byte <= 0x5A { hasUpper = true }
+        }
+        guard isASCII else {
+            // Normalize after lowercasing too: e.g. "J\u{030C}" lowercases to "j\u{030C}" which composes to "\u{01F0}".
+            return mapped.precomposedStringWithCanonicalMapping.lowercased().precomposedStringWithCanonicalMapping
+        }
+        if !hasUpper { return mapped }
+        return String(unsafeUninitializedCapacity: mapped.utf8.count) { buffer in
+            var i = 0
+            for byte in mapped.utf8 {
+                buffer[i] = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+                i += 1
+            }
+            return i
+        }
     }
 
     private func isInside(_ path: String, _ folder: String) -> Bool {
-        folder == "/" ? path != "/" : path.hasPrefix(folder + "/")
+        if folder == "/" { return path != "/" }
+        let pathUTF8 = path.utf8, folderUTF8 = folder.utf8
+        guard pathUTF8.count > folderUTF8.count else { return false }
+        var pi = pathUTF8.startIndex, fi = folderUTF8.startIndex
+        while fi != folderUTF8.endIndex {
+            if pathUTF8[pi] != folderUTF8[fi] { return false }
+            pathUTF8.formIndex(after: &pi)
+            folderUTF8.formIndex(after: &fi)
+        }
+        return pathUTF8[pi] == UInt8(ascii: "/")
     }
 
     /// Where the running app is now, even if it was moved or renamed.

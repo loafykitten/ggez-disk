@@ -150,8 +150,8 @@ final class ScanSession: Identifiable {
     private(set) var largest: [NodeID]?
     private(set) var ideas: [CleanupIdea]?
 
-    /// Whether the user could do something with the item at a path.
-    @ObservationIgnored var isAllowed: @Sendable (String) -> Bool = { _ in true }
+    /// Builds a short-lived path filter for ranking and cleanup queries on a tree root.
+    @ObservationIgnored var makeDisplayFilter: @Sendable (String) -> @Sendable (String) -> Bool = { _ in { _ in true } }
     /// Called after a scan or rescan, when sizes and items may have changed.
     @ObservationIgnored var onTreeReplaced: () -> Void = {}
 
@@ -435,6 +435,7 @@ final class ScanSession: Identifiable {
     private func publish(_ snapshot: TreeSnapshot) {
         self.snapshot = snapshot
         revision += 1
+        ItemIcon.clearAppIcons()
         preview = nil
         changes.treeChanged(snapshot)
         let tree = snapshot.tree
@@ -474,10 +475,12 @@ final class ScanSession: Identifiable {
     private func findLargest() {
         largestTask?.cancel()
         guard let snapshot else { return }
-        let query = largestQuery, isAllowed = isAllowed, start = revision
+        let query = largestQuery, makeFilter = makeDisplayFilter, start = revision
+        let priority: TaskPriority = tab == .largest ? .userInitiated : .utility
         largestTask = Task {
-            let found = await inBackground { flag in
-                snapshot.tree.largest(query) { isAllowed(snapshot.tree.path($0)) } isCancelled: { flag.isSet }
+            let found = await inBackground(priority: priority) { flag in
+                let isAllowed = makeFilter(snapshot.tree.rootPath)
+                return snapshot.tree.largest(query) { isAllowed(snapshot.tree.path($0)) } isCancelled: { flag.isSet }
             }
             if !Task.isCancelled, revision == start { largest = found }
         }
@@ -486,10 +489,12 @@ final class ScanSession: Identifiable {
     private func findIdeas() {
         ideasTask?.cancel()
         guard let snapshot else { return }
-        let isAllowed = isAllowed, start = revision
+        let makeFilter = makeDisplayFilter, start = revision
+        let priority: TaskPriority = tab == .cleanup ? .userInitiated : .utility
         ideasTask = Task {
-            let found = await inBackground { _ in
-                CleanupIdea.find(in: snapshot.tree) { isAllowed(snapshot.tree.path($0)) }
+            let found = await inBackground(priority: priority) { _ in
+                let isAllowed = makeFilter(snapshot.tree.rootPath)
+                return CleanupIdea.find(in: snapshot.tree) { isAllowed(snapshot.tree.path($0)) }
             }
             if !Task.isCancelled, revision == start { ideas = found }
         }

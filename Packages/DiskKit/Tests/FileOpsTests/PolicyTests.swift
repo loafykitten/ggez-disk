@@ -49,6 +49,16 @@ struct PolicyTests {
         #expect(policy.refusal(for: path) == nil)
     }
 
+    @Test func displayFilterMatchesLiveRefusal() {
+        let filter = policy.makeDisplayFilter(forRoot: "/")
+        for path in Self.forbidden {
+            #expect(!filter.allows(path), "\(path)")
+        }
+        for path in Self.permitted {
+            #expect(filter.allows(path), "\(path)")
+        }
+    }
+
     @Test func refusesFoldersHoldingThisApp() {
         let policy = SafetyPolicy(ownApp: "/Users/someone/Apps/Tools/GGEZ Disk.app")
         #expect(policy.refusal(for: "/Users/someone/Apps") == .thisApp)
@@ -70,6 +80,29 @@ struct PolicyTests {
         }
         #expect(policy.refusal(for: "/Volumes/Storage 2/Homes/ember/Documents/a.txt") == nil)
         #expect(policy.refusal(for: "/Volumes/Storage 2/Homes/other") == nil)
+
+        // Unicode Prepend characters (e.g. U+0600) merge with "/" in Swift grapheme clusters.
+        let prepend = SafetyPolicy(ownApp: "/x.app", homes: ["/Volumes/Storage/Homes\u{0600}/ember"])
+        #expect(prepend.refusal(for: "/Volumes/Storage/Homes\u{0600}") == .containsProtected)
+        #expect(prepend.refusal(for: "/Volumes/Storage/Homes\u{0600}/ember") == .standardFolder)
+        #expect(prepend.refusal(for: "/Volumes/Drive\u{0600}") == .driveItself)
+        #expect(prepend.refusal(for: "/Volumes/Drive\u{0600}/ordinary.txt") == nil)
+
+        // Uppercase sequences that only compose after lowercasing (e.g. J+caron -> U+01F0).
+        let composed = SafetyPolicy(ownApp: "/x.app", homes: ["/Volumes/Storage/J\u{030C}/ember"])
+        #expect(composed.refusal(for: "/Volumes/Storage/\u{01F0}") == .containsProtected)
+        #expect(composed.refusal(for: "/Volumes/Storage/\u{01F0}/ember") == .standardFolder)
+    }
+
+    @Test func namesStartingWithACombiningMarkKeepTheirFolder() {
+        // Swift sees "/" and a following accent as one character, but the file system doesn't.
+        for path in ["/usr/\u{0301}x", "/System/\u{0301}x", "/Library/Keychains/\u{0301}x"] {
+            #expect(policy.refusal(for: path) != nil, "\(path.debugDescription)")
+            #expect(policy.refusal(forDestination: path) == .systemItem, "\(path.debugDescription)")
+        }
+        #expect(policy.refusal(for: "/usr/local/\u{0301}x") == nil)
+        #expect(policy.refusal(for: "/Volumes/Drive/\u{0301}x") == nil)
+        #expect(policy.refusal(for: "/Volumes/\u{0301}x") == .driveItself)
     }
 
     @Test(.enabled(if: TestDrives.areMounted)) func confinementStaysOnTheTestDrives() {

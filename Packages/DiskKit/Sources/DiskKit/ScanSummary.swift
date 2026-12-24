@@ -36,45 +36,67 @@ public struct ScanSummary: Codable, Sendable, Equatable {
 
     public init(_ tree: FileTree, used: Int64? = nil) {
         self.used = used
+        let n = tree.count
+        guard n > 0 else { return }
         // Children come after their folder in the tree, so one backwards pass adds everything up.
-        var full = [Int64](repeating: 0, count: tree.count)
-        for index in stride(from: tree.count - 1, through: 0, by: -1) where !tree.flags[index].contains(.removed) {
-            if tree.kinds[index] != .directory { full[index] = tree.allocatedSizes[index] }
-            if index > 0 { full[Int(tree.parents[index])] += full[index] }
+        var full = [Int64](repeating: 0, count: n)
+        tree.flags.withUnsafeBufferPointer { flagsBuf in
+            tree.kinds.withUnsafeBufferPointer { kindsBuf in
+                tree.allocatedSizes.withUnsafeBufferPointer { allocBuf in
+                    tree.parents.withUnsafeBufferPointer { parentsBuf in
+                        full.withUnsafeMutableBufferPointer { fullBuf in
+                            var index = n - 1
+                            while index >= 0 {
+                                if !flagsBuf[index].contains(.removed) {
+                                    if kindsBuf[index] != .directory { fullBuf[index] = allocBuf[index] }
+                                    if index > 0 { fullBuf[Int(parentsBuf[index])] += fullBuf[index] }
+                                }
+                                index -= 1
+                            }
+                        }
+                    }
+                }
+            }
         }
-        var places = [Int32](repeating: -1, count: tree.count)
-        for index in 0 ..< tree.count where !tree.flags[index].contains(.removed) {
+        var places = [Int32](repeating: -1, count: n)
+        for index in 0 ..< n {
+            let flag = tree.flags[index]
+            if flag.contains(.removed) { continue }
+            let kindRaw = tree.kinds[index]
             let parent = index == 0 ? -1 : places[Int(tree.parents[index])]
-            guard index == 0 || parent >= 0 else { continue }
-            let size = tree.totals[index], larger = max(size, full[index])
-            let kind: Kind
-            switch tree.kinds[index] {
-            case .directory:
-                // Unreadable folders are kept at any size, and so is the way to them.
-                guard index == 0 || larger >= Self.smallestFolder || tree.flags[index].contains(.incomplete)
-                else { continue }
-                kind = .folder
-            case .synthetic: kind = .synthetic
-            default:
-                guard larger >= Self.smallestFile else { continue }
-                kind = .file
+            if index == 0 || parent >= 0 {
+                let size = tree.totals[index], larger = max(size, full[index])
+                let kind: Kind? = switch kindRaw {
+                case .directory:
+                    // Unreadable folders are kept at any size, and so is the way to them.
+                    index == 0 || larger >= Self.smallestFolder || flag.contains(.incomplete) ? .folder : nil
+                case .synthetic: .synthetic
+                default:
+                    larger >= Self.smallestFile ? .file : nil
+                }
+                if let kind {
+                    let place = Int32(names.count)
+                    places[index] = place
+                    if flag.contains(.unreadable) { unreadable.insert(place) }
+                    parents.append(parent)
+                    names.append(index == 0 ? "" : tree.rawName(NodeID(index)))
+                    sizes.append(size)
+                    fullSizes.append(full[index])
+                    kinds.append(kind)
+                }
             }
-            places[index] = Int32(names.count)
-            if tree.flags[index].contains(.unreadable) { unreadable.insert(Int32(names.count)) }
-            parents.append(parent)
-            names.append(index == 0 ? "" : tree.rawName(NodeID(index)))
-            sizes.append(size)
-            fullSizes.append(full[index])
-            kinds.append(kind)
-        }
-        for index in 0 ..< tree.count where Self.isTracked(NodeID(index), in: tree) {
-            // The file itself if it's listed, or else the closest folder that is.
-            var node = index
-            while places[node] < 0, node > 0 {
-                node = Int(tree.parents[node])
-            }
-            if places[node] >= 0 {
-                counted.append(.init(id: tree.cloneIDs[index], size: tree.allocatedSizes[index], place: places[node]))
+            if kindRaw == .file, tree.cloneIDs[index] != 0, !flag.contains(.sharedCopy) {
+                let alloc = tree.allocatedSizes[index]
+                if alloc >= Self.smallestFile || (alloc >= Self.smallestFolder && flag.contains(.hasSharedEntry)) {
+                    // The file itself if it's listed, or else the closest folder that is.
+                    var node = index
+                    while places[node] < 0, node > 0 {
+                        node = Int(tree.parents[node])
+                    }
+                    if places[node] >= 0 {
+                        counted.append(.init(id: tree.cloneIDs[index], size: alloc, place: places[node]))
+                    }
+                }
             }
         }
     }
@@ -85,7 +107,7 @@ public struct ScanSummary: Codable, Sendable, Equatable {
         guard tree.kinds[index] == .file, tree.cloneIDs[index] != 0,
               tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), tree.allocatedSizes[index] >= smallestFolder
         else { return false }
-        return tree.allocatedSizes[index] >= smallestFile || tree.sharedStorage(node) != nil
+        return tree.allocatedSizes[index] >= smallestFile || tree.flags[index].contains(.hasSharedEntry)
     }
 
     public var totalSize: Int64 {
@@ -145,8 +167,9 @@ public struct ScanComparison: Sendable, Equatable {
         } else {
             merged.after[0] - merged.before[0]
         }
-        grew = merged.explain(isGrowth: true, limit: limit)
-        shrank = merged.explain(isGrowth: false, limit: limit)
+        let (order, unitFlags) = merged.traversalOrderAndUnits()
+        grew = merged.explain(isGrowth: true, limit: limit, order: order, unitFlags: unitFlags)
+        shrank = merged.explain(isGrowth: false, limit: limit, order: order, unitFlags: unitFlags)
     }
 }
 
@@ -168,7 +191,9 @@ private struct MergedSummary {
     private var isInNew: [Bool] = []
     private var wasUnreadable: [Bool] = []
     private var isUnreadable: [Bool] = []
-    private var children: [[Int]] = []
+    /// Flat linked list of children per place, avoiding one array allocation per node.
+    private var firstChild: [Int] = []
+    private var nextSibling: [Int] = []
     private var isLeftOut: [Bool] = []
     /// Where each item of the old and new summary ended up.
     private var placesInOld: [Int] = []
@@ -183,22 +208,48 @@ private struct MergedSummary {
     }
 
     init(_ old: ScanSummary, _ new: ScanSummary) {
+        let estimated = max(old.names.count, new.names.count)
+        parents.reserveCapacity(estimated)
+        names.reserveCapacity(estimated)
+        kinds.reserveCapacity(estimated)
+        before.reserveCapacity(estimated)
+        after.reserveCapacity(estimated)
+        fullBefore.reserveCapacity(estimated)
+        fullAfter.reserveCapacity(estimated)
+        isInOld.reserveCapacity(estimated)
+        isInNew.reserveCapacity(estimated)
+        wasUnreadable.reserveCapacity(estimated)
+        isUnreadable.reserveCapacity(estimated)
+        firstChild.reserveCapacity(estimated)
+        nextSibling.reserveCapacity(estimated)
         var places: [Key: Int] = [:]
+        places.reserveCapacity(estimated + min(old.names.count, new.names.count) / 4)
         add(old, isOld: true, &places)
         add(new, isOld: false, &places)
         isLeftOut = Array(repeating: false, count: names.count)
         (seenBefore, seenAfter) = (before, after)
     }
 
+    private func forEachChild(of place: Int, _ body: (Int) -> Void) {
+        var child = firstChild[place]
+        while child >= 0 {
+            body(child)
+            child = nextSibling[child]
+        }
+    }
+
     /// Data that is still on the drive but counted somewhere else hasn't grown or shrunk. Counts it
     /// at its old place in both scans.
     mutating func followData(from old: ScanSummary, to new: ScanSummary, of tree: FileTree) {
         fullAfterMoves = fullAfter
+        guard !old.counted.isEmpty else { return }
         var before: [UInt64: ScanSummary.CountedData] = [:]
+        before.reserveCapacity(old.counted.count)
         for data in old.counted {
             before[data.id] = data
         }
         var known = Set<UInt64>()
+        known.reserveCapacity(min(old.counted.count, new.counted.count))
         func move(_ size: Int64, id: UInt64, to newPlace: Int) {
             guard let data = before[id], known.insert(id).inserted else { return }
             let oldPlace = placesInOld[Int(data.place)], size = min(size, data.size)
@@ -213,10 +264,13 @@ private struct MergedSummary {
         // A file that used to share its storage may be too small to be tracked now.
         guard known.count < before.count else { return }
         var path: [NodeID: Int] = [0: 0]
-        for index in 0 ..< tree.count where tree.kinds[index] == .file && before[tree.cloneIDs[index]] != nil {
-            guard tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), !known.contains(tree.cloneIDs[index])
+        for index in 0 ..< tree.count {
+            let cloneID = tree.cloneIDs[index]
+            guard cloneID != 0, tree.kinds[index] == .file,
+                  tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]),
+                  !known.contains(cloneID), before[cloneID] != nil
             else { continue }
-            move(tree.allocatedSizes[index], id: tree.cloneIDs[index], to: place(of: NodeID(index), in: tree, &path))
+            move(tree.allocatedSizes[index], id: cloneID, to: place(of: NodeID(index), in: tree, &path))
         }
     }
 
@@ -233,11 +287,18 @@ private struct MergedSummary {
     private func place(of node: NodeID, in tree: FileTree, _ known: inout [NodeID: Int]) -> Int {
         var result = 0
         for step in tree.ancestors(node).reversed().dropFirst() + [node] {
+            if let next = known[step] {
+                result = next
+                continue
+            }
             let name = tree.rawName(step), kind: ScanSummary.Kind = tree.isDirectory(step) ? .folder : .file
-            guard let next = known[step] ?? children[result].first(where: { names[$0] == name && kinds[$0] == kind })
-            else { return result }
-            known[step] = next
-            result = next
+            var found = -1
+            forEachChild(of: result) { child in
+                if found < 0, names[child] == name, kinds[child] == kind { found = child }
+            }
+            guard found >= 0 else { return result }
+            known[step] = found
+            result = found
         }
         return result
     }
@@ -271,11 +332,16 @@ private struct MergedSummary {
                 isInNew.append(false)
                 wasUnreadable.append(false)
                 isUnreadable.append(false)
-                children.append([])
-                if parent >= 0 { children[parent].append(place) }
+                firstChild.append(-1)
+                if parent >= 0 {
+                    nextSibling.append(firstChild[parent])
+                    firstChild[parent] = place
+                } else {
+                    nextSibling.append(-1)
+                }
             }
             mine.append(place)
-            let isBlocked = summary.unreadable.contains(Int32(index))
+            let isBlocked = !summary.unreadable.isEmpty && summary.unreadable.contains(Int32(index))
             if isOld {
                 (before[place], fullBefore[place], isInOld[place]) = (
                     summary.sizes[index],
@@ -302,7 +368,7 @@ private struct MergedSummary {
         var stack = [0]
         while let place = stack.popLast() {
             guard wasUnreadable[place] != isUnreadable[place], isInOld[place], isInNew[place] else {
-                stack += children[place]
+                forEachChild(of: place) { stack.append($0) }
                 continue
             }
             isLeftOut[place] = true
@@ -340,21 +406,33 @@ private struct MergedSummary {
         return max(0, min((after[place] - before[place]) * sign, full))
     }
 
-    /// The change of each item, or of the things inside it if those add up to more. A folder where
-    /// one big file replaced another hasn't changed in size, but something did happen in it.
-    private func activity(isGrowth: Bool) -> [Int64] {
-        var result = [Int64](repeating: 0, count: names.count)
-        var order: [Int] = [], stack = [0]
+    func traversalOrderAndUnits() -> (order: [Int], unitFlags: [Bool]) {
+        var order: [Int] = []
+        order.reserveCapacity(names.count)
+        var stack = [0]
         while let place = stack.popLast() {
             order.append(place)
-            stack += children[place]
+            forEachChild(of: place) { stack.append($0) }
         }
+        var unitFlags = [Bool](repeating: false, count: names.count)
+        for place in names.indices {
+            unitFlags[place] = kinds[place] != .folder || (place != 0 && FileTree.isUnitName(names[place]))
+        }
+        return (order, unitFlags)
+    }
+
+    /// The change of each item, or of the things inside it if those add up to more. A folder where
+    /// one big file replaced another hasn't changed in size, but something did happen in it.
+    private func activity(isGrowth: Bool, order: [Int], unitFlags: [Bool]) -> [Int64] {
+        var result = [Int64](repeating: 0, count: names.count)
         for place in order.reversed() where !isLeftOut[place] {
             let own = change(place, isGrowth: isGrowth)
-            if isUnit(place) {
+            if unitFlags[place] {
                 result[place] = own
             } else {
-                result[place] = max(own, children[place].reduce(0) { $0 + result[$1] })
+                var sum: Int64 = 0
+                forEachChild(of: place) { sum += result[$0] }
+                result[place] = max(own, sum)
             }
             // Files under 10 MB weren't noted, so one that turns up may have been there all along.
             let isInBoth = isInOld[place] && isInNew[place]
@@ -363,31 +441,37 @@ private struct MergedSummary {
         return result
     }
 
-    private func isUnit(_ place: Int) -> Bool {
-        kinds[place] != .folder || (place != 0 && FileTree.isUnitName(names[place]))
-    }
-
     /// The most specific items that explain the change: goes into a folder only while a few things
     /// inside it account for most of what happened.
-    func explain(isGrowth: Bool, limit: Int) -> [ScanComparison.Change] {
+    func explain(
+        isGrowth: Bool, limit: Int, order: [Int], unitFlags: [Bool]
+    ) -> [ScanComparison.Change] {
         let smallest = ScanComparison.smallestChange
         let ignoresUnaccounted = newlyReadable > 0 || noLongerReadable > 0
-        let activity = activity(isGrowth: isGrowth)
+        let activity = activity(isGrowth: isGrowth, order: order, unitFlags: unitFlags)
         var result: [ScanComparison.Change] = []
         // The scanned folder itself is never the answer, so start with what's in it.
-        var stack = children[0]
+        var stack: [Int] = []
+        forEachChild(of: 0) { stack.append($0) }
+        var main: [Int] = []
         while let place = stack.popLast() {
             guard activity[place] >= smallest else { continue }
             // Folders that became readable come out of "not accounted for".
             if ignoresUnaccounted, kinds[place] == .synthetic, names[place] == VolumeScan.unaccountedName { continue }
             let amount = change(place, isGrowth: isGrowth)
-            if !isUnit(place) {
-                let main = children[place].filter {
-                    activity[$0] >= smallest && Double(activity[$0]) >= Double(amount) * 0.1
+            if !unitFlags[place] {
+                main.removeAll(keepingCapacity: true)
+                var explained: Int64 = 0
+                let minShare = Double(amount) * 0.1
+                forEachChild(of: place) { child in
+                    let act = activity[child]
+                    if act >= smallest, Double(act) >= minShare {
+                        main.append(child)
+                        explained += act
+                    }
                 }
-                let explained = main.reduce(0) { $0 + activity[$1] }
                 if !main.isEmpty, amount < smallest || Double(explained) >= Double(amount) * 0.7 {
-                    stack += main
+                    stack.append(contentsOf: main)
                     continue
                 }
             }

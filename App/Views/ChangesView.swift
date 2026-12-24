@@ -165,7 +165,7 @@ private struct ChangeRow: View {
             // Always takes its space, so the bars line up.
             ZStack {
                 if let node, isGrowth, !change.isSynthetic {
-                    BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+                    SelectableBasketButton(session: session, node: node, isHovering: isHovering)
                 }
             }
             .frame(width: 20)

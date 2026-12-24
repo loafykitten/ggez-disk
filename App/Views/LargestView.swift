@@ -194,7 +194,7 @@ struct FlatItemRow: View {
             }
             Spacer(minLength: 12)
             if isCollectable {
-                BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+                SelectableBasketButton(session: session, node: node, isHovering: isHovering)
             }
             if let date = tree.lastModified(node) {
                 Text(date, format: .dateTime.year().month(.abbreviated))
@@ -218,6 +218,17 @@ struct FlatItemRow: View {
     private var location: String {
         let names = tree.ancestors(node).reversed().map { $0 == FileTree.root ? session.name : tree.name($0) }
         return names.joined(separator: " › ")
+    }
+}
+
+/// Isolates selection observation so clicking a row doesn't re-render every visible row.
+struct SelectableBasketButton: View {
+    let session: ScanSession
+    let node: NodeID
+    var isHovering: Bool
+
+    var body: some View {
+        BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
     }
 }
 

@@ -128,11 +128,17 @@ struct FileTreeTests {
     @Test func `preview keeps folder totals`() {
         var tree = FileTree(rootPath: "/r")
         let folder = tree.appendChildren([item("big", folder: true)], to: 0)
-        tree.appendChildren((0 ..< 100).map { item("f\($0)", Int64($0)) }, to: folder)
-        tree.addToPreview(4950, from: folder)
+        tree.appendChildren(
+            [item("shared", 5000, id: 7, links: 2)] + (0 ..< 100).map { item("f\($0)", Int64($0)) },
+            to: folder
+        )
+        tree.addToPreview(9950, from: folder)
         let preview = tree.summary(depth: 3, limit: 10)
-        #expect(preview.size(0) == 4950)
+        #expect(preview.size(0) == 9950)
         #expect(preview.children(preview.find("big")).count == 10)
+        let copiedShared = preview.find("big/shared")
+        #expect(!preview.flags(copiedShared).contains(.hasSharedEntry))
+        #expect(preview.sharedStorage(copiedShared) == nil)
     }
 }
 

@@ -30,10 +30,12 @@ public struct SunburstLayout: Sendable {
     /// About half a degree. Anything thinner can't be seen or clicked.
     public static let smallestFraction = 0.0014
 
+    public let id = UUID()
     public private(set) var segments: [Segment] = []
     public let root: NodeID
     public let totalSize: Int64
     private var rings: [[Int]] = Array(repeating: [], count: maximumRings + 1)
+    private var nodeToSegment: [NodeID: Int] = [:]
 
     public init(
         tree: FileTree, root: NodeID, rings ringCount: Int = maximumRings,
@@ -52,8 +54,11 @@ public struct SunburstLayout: Sendable {
             for parent in level where parent.style == .folder {
                 next += Self.split(parent, ring: ring, tree: tree, total: totalSize, smallest: smallest)
             }
+            rings[ring].reserveCapacity(next.count)
             for segment in next {
-                rings[ring].append(segments.count)
+                let index = segments.count
+                rings[ring].append(index)
+                if segment.style != .merged { nodeToSegment[segment.node] = index }
                 segments.append(segment)
             }
             level = next
@@ -67,10 +72,14 @@ public struct SunburstLayout: Sendable {
         var large: [NodeID] = []
         var smallCount = 0
         var remaining = parent.size
-        for child in tree.children(parent.node) where tree.size(child) > 0 {
-            if Double(tree.size(child)) * scale >= smallest {
+        for child in tree.childRange(parent.node) {
+            let idx = Int(child)
+            if tree.flags[idx].contains(.removed) { continue }
+            let size = tree.totals[idx]
+            guard size > 0 else { continue }
+            if Double(size) * scale >= smallest {
                 large.append(child)
-                remaining -= tree.size(child)
+                remaining -= size
             } else {
                 smallCount += 1
             }
@@ -120,7 +129,15 @@ public struct SunburstLayout: Sendable {
     }
 
     public func segment(for node: NodeID) -> Segment? {
-        segments.first { $0.node == node && $0.style != .merged }
+        nodeToSegment[node].map { segments[$0] }
+    }
+
+    /// Ring-1 non-merged segments, for accessibility without scanning the entire chart.
+    public var topRingSegments: [Segment] {
+        rings[1].compactMap { index in
+            let segment = segments[index]
+            return segment.style == .merged ? nil : segment
+        }
     }
 }
 
@@ -180,11 +197,49 @@ public struct FolderContents: Sendable {
 
     public init(tree: FileTree, folder: NodeID, showAll: Bool = false) {
         self.folder = folder
-        let sorted = tree.childrenBySize(folder).filter { tree.kind($0) != .synthetic || tree.size($0) > 0 }
-        let limit = showAll || sorted.count <= Self.rowLimit + 20 ? sorted.count : Self.rowLimit
-        rows = Array(sorted.prefix(limit))
-        hiddenCount = sorted.count - limit
-        hiddenSize = sorted.dropFirst(limit).reduce(0) { $0 + tree.size($1) }
+        let range = tree.childRange(folder)
+        if showAll || range.count <= Self.rowLimit + 20 {
+            var eligible: [NodeID] = []
+            eligible.reserveCapacity(range.count)
+            for child in range {
+                let idx = Int(child)
+                if !tree.flags[idx].contains(.removed), tree.kinds[idx] != .synthetic || tree.totals[idx] > 0 {
+                    eligible.append(child)
+                }
+            }
+            rows = tree.sortedBySize(eligible)
+            hiddenCount = 0
+            hiddenSize = 0
+        } else {
+            var biggest = BiggestItems(limit: Self.rowLimit)
+            var eligibleCount = 0
+            var totalEligibleSize: Int64 = 0
+            for child in range {
+                let idx = Int(child)
+                if !tree.flags[idx].contains(.removed), tree.kinds[idx] != .synthetic || tree.totals[idx] > 0 {
+                    eligibleCount += 1
+                    totalEligibleSize += tree.totals[idx]
+                    biggest.add(child, in: tree)
+                }
+            }
+            if eligibleCount <= Self.rowLimit + 20 {
+                var eligible: [NodeID] = []
+                eligible.reserveCapacity(eligibleCount)
+                for child in range {
+                    let idx = Int(child)
+                    if !tree.flags[idx].contains(.removed), tree.kinds[idx] != .synthetic || tree.totals[idx] > 0 {
+                        eligible.append(child)
+                    }
+                }
+                rows = tree.sortedBySize(eligible)
+                hiddenCount = 0
+                hiddenSize = 0
+            } else {
+                rows = biggest.sorted(in: tree)
+                hiddenCount = eligibleCount - rows.count
+                hiddenSize = totalEligibleSize - rows.reduce(0) { $0 + tree.size($1) }
+            }
+        }
         layout = SunburstLayout(tree: tree, root: folder)
     }
 }
