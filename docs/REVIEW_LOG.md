@@ -231,3 +231,14 @@ One small leftover, that "ejected" could still vanish if macOS was slow to drop 
 | Icons and file checks while drawing | main thread | background |
 
 Claude's check before merging: folder sizes are identical to the old code for 53 folders with 511,760 items on APFS, HFS+ and exFAT. Three fixes: a damaged record from the file system now counts as unreadable instead of ending the batch, icons never show the previous row's app, and related files found before a refresh aren't shown after it.
+
+### Astra on the sweep (`6d69201`): 4 regressions and 2 leftovers
+
+| Finding | Outcome |
+|---|---|
+| A damaged note about used space could crash What Changed | **Fixed.** Impossible values are read from the scan again, and the subtraction is checked |
+| Startup items inside an app whose Info.plist can't be read looked removed | **Fixed.** Both pages look for apps in the same way |
+| The index of library folders could come back after a refresh | **Fixed** |
+| What Changed opened at launch missed disk space, because drives weren't known yet | **Fixed.** It looks again when drives turn up |
+| Two writers could note the wrong size for a scan | **Fixed.** Only reading makes notes, and only if the file stayed the same |
+| Trace lines with a signed number like `B=0x+1` count as zero instead of one | **Accepted.** `fs_usage` doesn't print those |

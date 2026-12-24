@@ -9,6 +9,7 @@ final class TimelineModel {
     }
 
     private(set) var isLoading = false
+    @ObservationIgnored private var latest = 0
     var showsRoutine = false {
         didSet { group() }
     }
@@ -30,12 +31,16 @@ final class TimelineModel {
     }
 
     /// `storage`: how the used space on drives changed between scans.
-    func load(storage: [SystemEvent]) async {
-        guard !isLoading else { return }
+    func load(storage: @Sendable () async -> [SystemEvent]) async {
+        latest += 1
+        let number = latest
         isLoading = true
-        defer { isLoading = false }
+        defer { if number == latest { isLoading = false } }
+        let drives = await storage()
         let found = await system.source.timeline()
-        events = (found + storage).sorted { ($0.date, $1.title) > ($1.date, $0.title) }
+        // Drives can turn up while an earlier look is still going on. The last one counts.
+        guard number == latest else { return }
+        events = (found + drives).sorted { ($0.date, $1.title) > ($1.date, $0.title) }
     }
 
     private func group() {
@@ -94,14 +99,15 @@ struct TimelineView: View {
                 }
             }
         }
-        .task { await load() }
+        // The list of drives can come later than the page.
+        .task(id: model.volumes.map(\.uuid)) { await load() }
     }
 
     private func load() async {
         let volumes = model.volumes
-        let storage = LaunchOptions.current
-            .isTestMode ? [] : await inBackground { _ in StorageEvents.all(for: volumes) }
-        await state.load(storage: storage)
+        await state.load {
+            LaunchOptions.current.isTestMode ? [] : await inBackground { _ in StorageEvents.all(for: volumes) }
+        }
     }
 
     private static func title(_ day: Date) -> String {

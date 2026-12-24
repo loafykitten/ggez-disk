@@ -23,6 +23,11 @@ public struct ScanHistory: Sendable {
         var size: Int
         var modified: TimeInterval
         var used: Int64?
+
+        /// More than any drive holds, or less than nothing, means the note is damaged.
+        var isPossible: Bool {
+            used.map { (0 ... 1 << 60).contains($0) } ?? true
+        }
     }
 
     private static let usedCacheName = "used.json"
@@ -89,7 +94,6 @@ public struct ScanHistory: Sendable {
             return false
         }
         tidy(place, keeping: id)
-        updateUsedCache(for: place, fileName: name, used: summary.used)
         return true
     }
 
@@ -118,14 +122,18 @@ public struct ScanHistory: Sendable {
         for entry in records {
             let name = entry.record.file.lastPathComponent
             if let size = entry.size, let modified = entry.modified,
-               let cached = cache[name], cached.size == size, cached.modified == modified
+               let cached = cache[name], cached.size == size, cached.modified == modified, cached.isPossible
             {
                 if let used = cached.used { result.append((entry.record.date, used)) }
                 continue
             }
             if let decoded = summary(entry.record) {
                 if let used = decoded.used { result.append((entry.record.date, used)) }
-                if let size = entry.size, let modified = entry.modified {
+                // Only if it's still the file that was looked at before reading it.
+                let now = try? URL(filePath: entry.record.file.path).resourceValues(forKeys: Set(keys))
+                if let size = entry.size, let modified = entry.modified, now?.fileSize == size,
+                   now?.contentModificationDate?.timeIntervalSince1970 == modified
+                {
                     cache[name] = UsedCacheEntry(size: size, modified: modified, used: decoded.used)
                     dirty = true
                 }
@@ -154,19 +162,6 @@ public struct ScanHistory: Sendable {
             try data.write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch {}
-    }
-
-    private func updateUsedCache(for place: String, fileName: String, used: Int64?) {
-        let dir = folder(for: place)
-        let file = dir.appending(path: fileName)
-        let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        guard let size = values?.fileSize, let modified = values?.contentModificationDate?.timeIntervalSince1970
-        else { return }
-        var cache = loadUsedCache(in: dir)
-        cache[fileName] = UsedCacheEntry(size: size, modified: modified, used: used)
-        let validNames = Set(records(for: place).map(\.file.lastPathComponent))
-        cache = cache.filter { validNames.contains($0.key) }
-        saveUsedCache(cache, in: dir)
     }
 
     private func tidy(_ place: String, keeping id: UUID) {

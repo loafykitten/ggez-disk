@@ -12,8 +12,8 @@ nonisolated enum StorageEvents {
             guard let place = volume.uuid else { return [] }
             let scans = history.usedSpaces(for: "volume:" + place)
             return zip(scans, scans.dropFirst()).compactMap { before, after in
-                let change = after.used - before.used
-                guard abs(change) >= smallest else { return nil }
+                let (change, isImpossible) = after.used.subtractingReportingOverflow(before.used)
+                guard !isImpossible, change.magnitude >= smallest else { return nil }
                 return SystemEvent(
                     date: after.date, noticedAfter: before.date, kind: .storage, change: change > 0 ? .grew : .shrank,
                     title: volume.name, detail: "by \(abs(change).formattedSize)"

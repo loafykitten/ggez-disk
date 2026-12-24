@@ -42,7 +42,8 @@ final nonisolated class LiveSource: SystemSource {
     let helper: HelperLink
     let storage: URL
     /// Reused across clicks in the Apps tool; cleared whenever the app list is reloaded.
-    private let libraryIndex = Mutex<AppInventory.LibraryIndex?>(nil)
+    /// The number goes up with each reload, so one that was still being made can't come back after it.
+    private let library = Mutex<(number: Int, index: AppInventory.LibraryIndex?)>((0, nil))
 
     init(helper: HelperLink, storage: URL) {
         self.helper = helper
@@ -118,8 +119,9 @@ final nonisolated class LiveSource: SystemSource {
         let store = InventoryStore(file: storage.appending(path: "Inventory.json"))
         return await inBackground { _ in
             let apps = AppInventory.apps()
-            // Timeline only needs the installed plist files, not live launchd state or signatures.
-            let startup = StartupItems.installed(apps: apps.map(\.path))
+            // Timeline only needs the installed plist files, not live launchd state or signatures. Looks
+            // for apps by itself: one that can't be read right now can still have startup items.
+            let startup = StartupItems.installed()
             let inventories = store.add(Inventory(apps: apps, startupItems: startup))
             return Timeline.events(
                 inventories: inventories, startupItems: startup, installHistory: Timeline.installHistoryData(),
@@ -153,19 +155,16 @@ final nonisolated class LiveSource: SystemSource {
     }
 
     func apps() async -> [InstalledApp] {
-        libraryIndex.withLock { $0 = nil }
+        library.withLock { $0 = ($0.number + 1, nil) }
         return await inBackground { _ in AppInventory.apps() }
     }
 
     func related(to app: InstalledApp) async -> [RelatedItem] {
         await inBackground { flag in
-            let index: AppInventory.LibraryIndex
-            if let cached = self.libraryIndex.withLock(\.self) {
-                index = cached
-            } else {
-                let built = AppInventory.LibraryIndex()
-                self.libraryIndex.withLock { $0 = built }
-                index = built
+            let (number, known) = self.library.withLock { ($0.number, $0.index) }
+            let index = known ?? AppInventory.LibraryIndex()
+            if known == nil {
+                self.library.withLock { if $0.number == number { $0.index = index } }
             }
             return index.related(to: app).map { item in
                 var item = item

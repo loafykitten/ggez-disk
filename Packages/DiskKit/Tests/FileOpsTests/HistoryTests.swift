@@ -34,6 +34,27 @@ struct HistoryTests {
         }
     }
 
+    @Test func damagedNotesAboutUsedSpaceAreReadAgain() throws {
+        try withHistory { history, folder in
+            for (day, used) in [(0.0, Int64(1_000_000_000)), (1, 2_000_000_000)] {
+                var scan = summary
+                scan.used = used
+                history.save(scan, id: UUID(), date: start.addingTimeInterval(day * 86400), for: "d")
+            }
+            let right: [Int64] = [1_000_000_000, 2_000_000_000]
+            #expect(history.usedSpaces(for: "d").map(\.used) == right)
+            let note = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?
+                .compactMap { $0 as? URL }.first { $0.lastPathComponent == "used.json" })
+            let text = try String(contentsOf: note, encoding: .utf8)
+            for bad in ["-9223372036854775808", "9223372036854775807"] {
+                try text.replacing("2000000000", with: bad).write(to: note, atomically: true, encoding: .utf8)
+                #expect(history.usedSpaces(for: "d").map(\.used) == right)
+            }
+            try Data("{".utf8).write(to: note)
+            #expect(history.usedSpaces(for: "d").map(\.used) == right)
+        }
+    }
+
     @Test func quickRepeatsDoNotPushOutTheUsefulOne() throws {
         try withHistory { history, _ in
             let ids = (0 ..< 4).map { _ in UUID() }

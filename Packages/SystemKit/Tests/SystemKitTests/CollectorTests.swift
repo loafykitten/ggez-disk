@@ -97,6 +97,17 @@ struct StartupItemTests {
         #expect(Set(twice.map(\.id)).count == 2)
     }
 
+    /// Its startup items are still there, so they mustn't look removed.
+    @Test func `an app that can't be read still has startup items`() throws {
+        let home = try TemporaryFolder()
+        try home.write(
+            "Applications/Odd.app/Contents/Library/LaunchAgents/a.plist",
+            plist(["Label": "com.example.odd", "Program": "/x"])
+        )
+        #expect(AppInventory.apps(home: home.path).allSatisfy { $0.name != "Odd" })
+        #expect(StartupItems.installed(home: home.path).contains { $0.label == "com.example.odd" })
+    }
+
     @Test func `reads launchctl`() {
         let text = """
         gui/501/com.example = {
