@@ -89,6 +89,8 @@ final class Basket {
     var report: Report?
     var deletionPlan: DeletionPlan?
     var movePlan: MovePlan?
+    /// What the items being copied to another drive give back here. Renamed ones free nothing.
+    private(set) var moveEstimate: FreedEstimate?
     /// Items set aside or half-copied when the app last stopped.
     private(set) var interruptedDeletes: [Journal.Unfinished] = []
     private(set) var interruptedCopies: [Journal.Unfinished] = []
@@ -374,6 +376,9 @@ final class Basket {
             case let .success(plan) where plan.items.isEmpty:
                 show(plan.problems, success: "", detail: "")
             case let .success(plan):
+                let copied = Set(plan.copiedItems.map(\.path))
+                let selections = selections(of: items.filter { copied.contains($0.file.path) })
+                moveEstimate = await inBackground { _ in FreedEstimate(removing: selections) }
                 movePlan = plan
             }
         }

@@ -236,8 +236,23 @@ extension OperationTests {
             guard case .moved = outcome else { throw Failure("\(outcome)") }
             var value = [UInt8](repeating: 0, count: 200)
             let length = getxattr(target.path("folder/save.zks"), "com.apple.quarantine", &value, 200, 0, 0)
-            #expect(length > 0) // The mark itself must survive, or macOS stops warning about the file.
-            #expect(String(decoding: value.prefix(max(0, length)), as: UTF8.self).hasSuffix("70A41177132F"))
+            #expect(Array(value.prefix(max(0, length))) == mark)
+        }
+
+        /// Real files collect marks that made-up ones don't. Copy some to GGEZDest and pass that folder.
+        @Test(.enabled(if: ProcessInfo.processInfo.environment["GGEZ_SAMPLE"] != nil))
+        func aSampleOfRealFilesCanBeMoved() throws {
+            let sample = try #require(ProcessInfo.processInfo.environment["GGEZ_SAMPLE"])
+            let source = try Workspace(), drive = try TemporaryDrive(megabytes: 2500)
+            rename(sample, source.path("sample"))
+            let mount = try drive.connect(as: "mount")
+            let operations = FileOperations(
+                policy: SafetyPolicy(confinement: ["/Volumes/GGEZDest", mount]), journal: source.journal, hook: nil
+            )
+            let plan = try operations.planMove(of: [source.item("sample")], to: mount)
+            let outcome = try #require(operations.move(plan).first?.outcome)
+            source.clean(outcome)
+            guard case .moved = outcome else { throw Failure("\(outcome)") }
         }
 
         @Test func bothLinksToAFileCanBeMoved() throws {

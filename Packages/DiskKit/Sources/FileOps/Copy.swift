@@ -255,36 +255,51 @@ extension FileOperations {
 
     /// macOS manages these itself: where a file came from, and which apps the user let open it.
     private static let ignoredAttributes: Set<String> = ["com.apple.provenance", "com.apple.macl"]
-    /// The "downloaded from the internet" mark: "flags;date;app;ID".
-    private static let quarantine = "com.apple.quarantine"
 
     private func copyMetadata(
         from: Descriptor, to: Descriptor, name: String, keepsPermissions: Bool
     ) throws(OperationError) {
         let info = try from.info()
-        if keepsPermissions {
-            guard fcopyfile(from.raw, to.raw, nil, copyfile_flags_t(COPYFILE_METADATA)) == 0,
-                  try to.info().st_mode & 0o777 == info.st_mode & 0o777
-            else { throw .unsupported("That drive couldn't keep the details stored with “\(name)”.") }
-            try copyAttributes(from: from, to: to, name: name, areCopied: true)
-        } else {
-            // The user has been told that permissions are lost. Everything else must arrive.
-            try copyAttributes(from: from, to: to, name: name)
-            var times = [info.st_atimespec, info.st_mtimespec]
-            guard futimens(to.raw, &times) == 0 else { throw .from(errno: errno) }
+        try copyAttributes(from: from, to: to, name: name) {
+            if keepsPermissions {
+                fcopyfile(from.raw, to.raw, nil, copyfile_flags_t(COPYFILE_SECURITY)) == 0
+            } else {
+                // The user has been told that permissions are lost. Everything else must arrive.
+                futimens(to.raw, [info.st_atimespec, info.st_mtimespec]) == 0
+            }
         }
+        let mode = try to.info().st_mode
+        guard !keepsPermissions || mode & 0o777 == info.st_mode & 0o777
+        else { throw .unsupported("That drive couldn't keep the permissions of “\(name)”.") }
     }
 
-    /// Copies extended attributes, unless that has been done, and makes sure they all arrived.
+    /// Copies extended attributes, then whatever `finish` does, and only then makes sure that all
+    /// attributes arrived. Later steps can change them.
     private func copyAttributes(
-        from: Descriptor, to: Descriptor, name: String, areCopied: Bool = false
+        from: Descriptor, to: Descriptor, name: String, finish: () -> Bool = { true }
     ) throws(OperationError) {
         let original = try attributes(of: from)
-        guard !original.isEmpty else { return }
         let refusal = OperationError.unsupported("That drive can't keep extra information stored with “\(name)”.")
-        if !areCopied, fcopyfile(from.raw, to.raw, nil, copyfile_flags_t(COPYFILE_XATTR)) != 0 { throw refusal }
+        if !original.isEmpty, fcopyfile(from.raw, to.raw, nil, copyfile_flags_t(COPYFILE_XATTR)) != 0 { throw refusal }
+        guard finish() else { throw refusal }
+        guard !original.isEmpty else { return }
+        try copyDownloadMark(from: from, to: to)
         let copied = try attributes(of: to)
         guard original.allSatisfy({ copied[$0.key] == $0.value }) else { throw refusal }
+    }
+
+    /// The "downloaded from the internet" mark. Every `fcopyfile` call writes a new one with today's
+    /// date and without the name of the app that downloaded it. Set directly, it stays as it was.
+    private func copyDownloadMark(from: Descriptor, to: Descriptor) throws(OperationError) {
+        let mark = "com.apple.quarantine"
+        var value = [UInt8](repeating: 0, count: 4096)
+        let length = fgetxattr(from.raw, mark, &value, value.count, 0, 0)
+        guard length > 0, fsetxattr(to.raw, mark, value, length, 0, 0) != 0 else { return }
+        // A read-only file has to be opened up for a moment.
+        let mode = try to.info().st_mode & 0o7777
+        fchmod(to.raw, mode | 0o200)
+        fsetxattr(to.raw, mark, value, length, 0, 0)
+        fchmod(to.raw, mode)
     }
 
     /// Names and hashes of extended attributes, which include tags and resource forks.
@@ -302,15 +317,12 @@ extension FileOperations {
         for part in names.prefix(length).split(separator: 0) {
             let name = String(decoding: part.map(UInt8.init(bitPattern:)), as: UTF8.self)
             if Self.ignoredAttributes.contains(name) { continue }
-            // Every copy's mark gets a new date, so only its origin can be compared. It still has to be there.
-            result[name] = try hash(attribute: name, of: file, skippingFields: name == Self.quarantine ? 2 : 0)
+            result[name] = try hash(attribute: name, of: file)
         }
         return result
     }
 
-    private func hash(
-        attribute name: String, of file: Descriptor, skippingFields skipped: Int = 0
-    ) throws(OperationError) -> SHA256.Digest {
+    private func hash(attribute name: String, of file: Descriptor) throws(OperationError) -> SHA256.Digest {
         let size = fgetxattr(file.raw, name, nil, 0, 0, 0)
         guard size >= 0 else { throw .from(errno: errno) }
         // Resource forks can be huge, and are the only kind that can be read in pieces.
@@ -322,12 +334,7 @@ extension FileOperations {
             if isCancelled { throw .cancelled }
             let read = fgetxattr(file.raw, name, &buffer, buffer.count, UInt32(offset), 0)
             guard read > 0 else { throw .changed }
-            let fields = buffer[..<read].split(
-                separator: UInt8(ascii: ";"),
-                maxSplits: skipped,
-                omittingEmptySubsequences: false
-            )
-            hash.update(data: skipped > 0 && fields.count > skipped ? fields[skipped] : buffer[..<read])
+            hash.update(data: buffer[..<read])
             offset += read
         }
         return hash.finalize()

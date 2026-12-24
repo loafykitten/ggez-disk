@@ -25,6 +25,10 @@ public struct MovePlan: Sendable {
         items.count { $0.item.fileSystem == destinationSystem }
     }
 
+    public var copiedItems: [FileItem] {
+        items.map(\.item).filter { $0.fileSystem != destinationSystem }
+    }
+
     public var copiedCount: Int {
         items.count - renamedCount
     }

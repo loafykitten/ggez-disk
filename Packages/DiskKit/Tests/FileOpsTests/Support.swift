@@ -146,10 +146,10 @@ final class TemporaryDrive {
     let folder: URL
     private var device = ""
 
-    init() throws {
+    init(megabytes: Int = 20) throws {
         folder = FileManager.default.temporaryDirectory.appending(path: "ggez-drive-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try Self.run("create", "-quiet", "-size", "20m", "-fs", "APFS", "-volname", "GGEZTemporary", image)
+        try Self.run("create", "-quiet", "-size", "\(megabytes)m", "-fs", "APFS", "-volname", "GGEZTemporary", image)
     }
 
     private var image: String {

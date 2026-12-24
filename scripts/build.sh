@@ -35,12 +35,16 @@ echo "built: $APP"
 if ((INSTALL)); then
   mkdir -p "$HOME/Applications"
   # Swapped in whole, so a copy that's open right now keeps working until it's quit.
-  target="$HOME/Applications/GGEZ Disk.app" previous=".build/previous/$(date +%s)"
-  ditto "$APP" "$target.new"
-  if [[ -e "$target" ]]; then
-    mkdir -p "$previous"
-    mv "$target" "$previous/"
+  target="$HOME/Applications/GGEZ Disk.app"
+  staging=$(mktemp -d "$HOME/Applications/.ggez-install.XXXXXX")
+  ditto "$APP" "$staging/GGEZ Disk.app"
+  codesign --verify --strict "$staging/GGEZ Disk.app"
+  if [[ -e "$target" ]]; then mv "$target" "$staging/previous.app"; fi
+  if ! mv "$staging/GGEZ Disk.app" "$target"; then
+    mv "$staging/previous.app" "$target"
+    exit 1
   fi
-  mv "$target.new" "$target"
+  mkdir -p .build/previous
+  mv "$staging" ".build/previous/$(date +%s)"
   echo "installed: $HOME/Applications/GGEZ Disk.app"
 fi

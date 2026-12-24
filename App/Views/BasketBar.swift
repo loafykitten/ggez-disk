@@ -260,10 +260,12 @@ private struct MoveSheet: View {
     @Environment(AppModel.self) private var model
     let plan: MovePlan
 
-    /// What comes back at best, if that's much less than what has to be copied.
+    /// What comes back at best, if shared storage makes that much less than what has to be copied.
     private var lowGain: Int64? {
-        let freed = model.basket.estimate.atMost
-        return plan.copiedCount > 0 && Double(freed) < Double(plan.bytesToCopy) * 0.7 ? freed : nil
+        guard let estimate = model.basket.moveEstimate, estimate.sharesStorage || estimate.hasOutsideLinks,
+              Double(estimate.atMost) < Double(plan.bytesToCopy) * 0.7
+        else { return nil }
+        return estimate.atMost
     }
 
     var body: some View {
@@ -282,8 +284,8 @@ private struct MoveSheet: View {
             }
             if let freed = lowGain {
                 Label(
-                    "This only frees \(freed.formattedSize) here, because most of it shares storage with copies "
-                        + "elsewhere on the drive. The copy will still take up \(plan.bytesToCopy.formattedSize).",
+                    "This frees \(freed.formattedSize) at most, because the rest shares storage with copies elsewhere "
+                        + "on the drive. The new copy can take up to \(plan.bytesToCopy.formattedSize).",
                     systemImage: "exclamationmark.triangle"
                 )
                 .foregroundStyle(.orange)
