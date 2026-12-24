@@ -107,6 +107,7 @@ nonisolated struct DemoSource: SystemSource {
                 transport: .tcp,
                 address: ""
             ),
+            .init(pid: 700, port: 6463, transport: .tcp, address: "127.0.0.1"),
             .init(pid: 700, port: 50012, transport: .udp, address: ""),
         ]
         var processes = [Self.node, Self.postgres, Self.call]
@@ -123,6 +124,9 @@ nonisolated struct DemoSource: SystemSource {
                 arguments: ["node", "server.js", "--watch"],
                 folder: Self.home + "/Developer/garden-shop",
                 ancestors: ["zsh", "Terminal"]
+            )
+        case 700: ProcessDetails(
+                folder: "/Users/someone/Library/Application Support/Callsign/modules/renderer/current/Callsign Helper (Renderer).app"
             )
         case 615: ProcessDetails(
                 arguments: ["postgres", "-D", "/opt/homebrew/var/postgres"],

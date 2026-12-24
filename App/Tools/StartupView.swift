@@ -324,7 +324,7 @@ private struct BackgroundRow: View {
                 .lastUse
             {
                 Text("used \(use.formatted(.relative(presentation: .named)))").font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fixedSize()
             }
         }
         .padding(.vertical, 5)

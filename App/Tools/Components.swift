@@ -336,6 +336,8 @@ struct QuitButton: View {
                 target = SystemActions.quitTarget(for: processes)
                 if target == nil { onDone("There's nothing here that can be asked to quit.") }
             }
+            // Next to a long path, it would be squeezed until it can't be read.
+            .fixedSize()
             .confirmationDialog(
                 title, isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
                 presenting: target

@@ -374,8 +374,11 @@ struct UsingView: View {
                 }
             }
         case .port:
-            Toggle("UDP too", isOn: $state.showsUDP).toggleStyle(.checkbox)
-            TextField("Port or name", text: $state.portFilter).textFieldStyle(.roundedBorder).frame(width: 150)
+            Toggle("UDP too", isOn: $state.showsUDP).toggleStyle(.checkbox).fixedSize()
+            TextField("Port or name", text: $state.portFilter).textFieldStyle(.roundedBorder).frame(
+                minWidth: 90,
+                maxWidth: 150
+            )
         case .space, .sleep: EmptyView()
         }
     }
@@ -560,7 +563,7 @@ private struct HolderRow<More: View>: View {
                 }
                 .layoutPriority(1)
                 Spacer(minLength: 8)
-                if let value { Text(value).monospacedDigit() }
+                if let value { Text(value).monospacedDigit().fixedSize() }
                 QuitButton(processes: holder.processes, onDone: onQuit)
                 DisclosureChevron(isExpanded: $isExpanded)
             }
@@ -680,7 +683,7 @@ private struct SleepRow: View {
             Spacer(minLength: 8)
             if let since = group.compactMap(\.blocker.since).min() {
                 Text("since \(since.formatted(.relative(presentation: .named)))").font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.secondary).fixedSize()
             }
             QuitButton(processes: Array(Set(group.compactMap(\.process))), onDone: onQuit)
         }
