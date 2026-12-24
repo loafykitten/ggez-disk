@@ -51,7 +51,7 @@ public struct Volume: Identifiable, Hashable, Sendable {
     /// Can block on an unresponsive network drive, so don't call this on the main thread.
     public static func mounted() -> [Volume] {
         let urls = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes],
+            includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]
         ) ?? []
         return urls.compactMap(Volume.init(url:)).sorted { a, b in
             a.sortRank != b.sortRank
@@ -117,6 +117,13 @@ public struct Volume: Identifiable, Hashable, Sendable {
         return ggez_volume_usage(path, &space) == 0 ? space : nil
     }
 
+    /// Which drive a folder is on.
+    public static func fileSystem(at path: String) -> FileSystemID? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        return FileSystemID(first: info.f_fsid.val.0, second: info.f_fsid.val.1)
+    }
+
     /// Free space right now, for measuring what an operation really gave back.
     public static func availableSpace(at path: String) -> Int64? {
         space(at: path)?.available
@@ -143,7 +150,7 @@ private struct DeviceInfo {
         func search(_ key: String) -> [String: Any]? {
             IORegistryEntrySearchCFProperty(
                 service, kIOServicePlane, key as CFString, kCFAllocatorDefault,
-                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents),
+                IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
             ) as? [String: Any]
         }
         switch search("Device Characteristics")?["Medium Type"] as? String {

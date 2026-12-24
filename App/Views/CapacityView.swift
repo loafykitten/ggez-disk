@@ -4,12 +4,13 @@ import SwiftUI
 /// The thin bar under each drive in the sidebar.
 struct CapacityBar: View {
     let volume: Volume
+    @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
         GeometryReader { proxy in
             let scale = proxy.size.width / Double(max(1, volume.capacity))
             HStack(spacing: 0) {
-                Rectangle().fill(isNearlyFull ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint))
+                Rectangle().fill(fill)
                     .frame(width: Double(volume.used) * scale)
                 Rectangle().fill(.secondary.opacity(0.55)).frame(width: Double(volume.usedByOthers) * scale)
                 Spacer(minLength: 0)
@@ -19,6 +20,12 @@ struct CapacityBar: View {
         .background(.quaternary)
         .clipShape(.capsule)
         .accessibilityHidden(true)
+    }
+
+    private var fill: AnyShapeStyle {
+        // On a selected row the accent colour would vanish into the background.
+        if prominence == .increased { return AnyShapeStyle(.white) }
+        return isNearlyFull ? AnyShapeStyle(.orange) : AnyShapeStyle(.tint)
     }
 
     private var isNearlyFull: Bool {
@@ -60,7 +67,7 @@ struct CapacityRing: View {
                         let end = min(1, start + Double(part.size) / Double(max(1, volume.capacity)))
                         context.fill(
                             .slice(center: center, inner: radius * 0.78, outer: radius, start: start, end: end),
-                            with: .color(part.color),
+                            with: .color(part.color)
                         )
                         start = end
                     }
@@ -77,7 +84,7 @@ struct CapacityRing: View {
                     HStack(spacing: 7) {
                         Circle().fill(part.color).stroke(.secondary.opacity(0.4), lineWidth: 0.5).frame(
                             width: 9,
-                            height: 9,
+                            height: 9
                         )
                         Text(part.id).foregroundStyle(.secondary)
                         Text(part.size.formattedSize).monospacedDigit()

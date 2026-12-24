@@ -75,7 +75,7 @@ private struct WindowPlacer: NSViewRepresentable {
                 let size = NSSize(width: min(1240, area.width - 40), height: min(800, area.height - 40))
                 window.setFrame(NSRect(
                     x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width,
-                    height: size.height,
+                    height: size.height
                 ), display: true)
             }
         }

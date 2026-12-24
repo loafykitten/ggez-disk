@@ -68,14 +68,14 @@ public final class FileOperations: Sendable {
 
     public convenience init(
         policy: SafetyPolicy, journal: Journal = Journal(),
-        report: @escaping @Sendable (OperationProgress) -> Void = { _ in },
+        report: @escaping @Sendable (OperationProgress) -> Void = { _ in }
     ) {
         self.init(policy: policy, journal: journal, report: report, hook: nil)
     }
 
     init(
         policy: SafetyPolicy, journal: Journal, report: @escaping @Sendable (OperationProgress) -> Void = { _ in },
-        hook: (@Sendable (Stage, String) -> Void)?,
+        hook: (@Sendable (Stage, String) -> Void)?
     ) {
         self.policy = policy
         self.journal = journal
@@ -86,6 +86,10 @@ public final class FileOperations: Sendable {
     /// Stops at the next safe point. Whatever is half-done is undone.
     public func cancel() {
         cancelled.store(true, ordering: .relaxed)
+    }
+
+    public var wasCancelled: Bool {
+        isCancelled
     }
 
     var isCancelled: Bool {
@@ -127,9 +131,23 @@ public final class FileOperations: Sendable {
         return parent
     }
 
+    /// Items inside another selected item go along with it.
+    static func withoutNested(_ items: [FileItem]) -> [FileItem] {
+        let paths = Set(items.map(\.path))
+        var seen: Set<String> = []
+        return items.filter { item in
+            var parent = item.parent
+            while parent.count > 1 {
+                if paths.contains(parent) { return false }
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+            return seen.insert(item.path).inserted
+        }
+    }
+
     private func forEach(
         _ items: [FileItem], phase: OperationProgress.Phase,
-        _ body: (FileItem) throws(OperationError) -> OperationResult.Outcome,
+        _ body: (FileItem) throws(OperationError) -> OperationResult.Outcome
     ) -> [OperationResult] {
         update {
             $0.phase = phase
@@ -150,19 +168,23 @@ public final class FileOperations: Sendable {
     // MARK: Trash
 
     public func trash(_ items: [FileItem]) -> [OperationResult] {
-        forEach(items, phase: .trashing) { item throws(OperationError) in
+        forEach(Self.withoutNested(items), phase: .trashing) { item throws(OperationError) in
             let parent = try locate(item)
             let info = try parent.info(of: item.name)
             guard info.st_flags & UInt32(UF_IMMUTABLE | SF_IMMUTABLE | SF_RESTRICTED) == 0 else { throw .locked }
             hook?(.checked, item.path)
-            return try .trashed(at: putInTrash(item))
+            return try .trashed(at: putInTrash(item, in: parent))
         }
     }
 
     /// `trashItem` only takes a path, so something could be swapped in just before it runs. The
     /// Trash is recoverable, and the result is checked and put back if it's the wrong thing.
-    func putInTrash(_ item: FileItem) throws(OperationError) -> String {
-        let source = PathMapper.system.finderPath(item.path)
+    func putInTrash(_ item: FileItem, in parent: Descriptor) throws(OperationError) -> String {
+        // The folder that was checked must still be the one the path leads to.
+        let place = try PathMapper.system.finderPath(parent.currentPath())
+        guard try item.matches(parent.info(of: item.name)) else { throw .changed }
+        let source = place + "/" + item.name
+        guard source == PathMapper.system.finderPath(item.path) else { throw .changed }
         var result: NSURL?
         do {
             try FileManager.default.trashItem(at: URL(filePath: source), resultingItemURL: &result)
@@ -171,7 +193,8 @@ public final class FileOperations: Sendable {
         }
         guard let trashed = result?.path else { throw .noTrash }
         var info = stat()
-        guard lstat(trashed, &info) == 0, item.matches(info) else {
+        let system = Volume.fileSystem(at: (trashed as NSString).deletingLastPathComponent)
+        guard lstat(trashed, &info) == 0, item.matches(info), system == item.fileSystem else {
             // Not what the user chose. Put it back where it was, without replacing anything.
             if renamex_np(trashed, source, UInt32(RENAME_EXCL)) != 0 { throw .leftAside(trashed) }
             throw .changed

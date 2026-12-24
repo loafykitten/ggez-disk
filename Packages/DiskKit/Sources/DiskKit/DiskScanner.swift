@@ -94,7 +94,7 @@ public final class DiskScanner: Sendable {
         guard ggez_identify(descriptor, &identity) == 0 else { throw .cannotOpen(path: path, code: errno) }
 
         let tree = FileTree(
-            rootPath: rootPath, fileSystem: FileSystemID(identity), rootFileID: identity.file_id,
+            rootPath: rootPath, fileSystem: FileSystemID(identity), rootFileID: identity.file_id
         )
         state = Mutex(State(tree: tree, queue: [
             Folder(node: FileTree.root, path: rootPath, fileID: identity.file_id, anchor: FileTree.root, depth: 0),
@@ -216,7 +216,7 @@ public final class DiskScanner: Sendable {
     }
 
     private func list(
-        _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>,
+        _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>
     ) -> Listing {
         var listing = Listing()
         let descriptor = ggez_open_directory(folder.path)
@@ -342,7 +342,7 @@ public final class DiskScanner: Sendable {
                 let node = first + NodeID(index)
                 state.queue.append(Folder(
                     node: node, path: path, fileID: batch.items[index].fileID == 0 ? nil : batch.items[index].fileID,
-                    anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth,
+                    anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth
                 ))
             }
         }

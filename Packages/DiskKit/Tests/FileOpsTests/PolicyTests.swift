@@ -55,12 +55,21 @@ struct PolicyTests {
         #expect(policy.refusal(for: "/Users/someone/Apps/Other.app") == nil)
     }
 
-    @Test(arguments: [[""], ["/"], ["/nope/missing"], []])
+    @Test(arguments: [[""], ["/"], ["/nope/missing"], [], ["/private/tmp", "/nope/missing"]])
     func brokenConfinementAllowsNothing(confinement: [String]) {
         let policy = SafetyPolicy(confinement: confinement)
         #expect(policy.refusal(for: Self.home + "/Documents/report.pdf") == .outsideTestArea)
         #expect(policy.refusal(for: "/private/tmp/x") == .outsideTestArea)
         #expect(policy.refusal(forDestination: "/private/tmp") == .outsideTestArea)
+    }
+
+    @Test func protectsHomesAnywhere() {
+        let policy = SafetyPolicy(ownApp: "/x.app", homes: ["/Volumes/Storage 2/Homes/ember"])
+        for path in ["", "/Homes", "/Homes/ember", "/Homes/ember/Documents", "/Homes/ember/Library/Keychains/x"] {
+            #expect(policy.refusal(for: "/Volumes/Storage 2" + path) != nil, "\(path)")
+        }
+        #expect(policy.refusal(for: "/Volumes/Storage 2/Homes/ember/Documents/a.txt") == nil)
+        #expect(policy.refusal(for: "/Volumes/Storage 2/Homes/other") == nil)
     }
 
     @Test(.enabled(if: TestDrives.areMounted)) func confinementStaysOnTheTestDrives() {

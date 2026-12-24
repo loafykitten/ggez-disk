@@ -18,3 +18,46 @@ Adversarial reviews by GPT-6.3-Astra (medium). Every finding is checked against 
 | 15 | One scanner could be run twice | Precondition |
 | 16 | Failure to block iCloud downloads was ignored | Scan refuses to start |
 | 17 | Owner choice compared path parts instead of whole paths | `/` takes part in the comparison |
+
+## M4: file operations, two reviews, 34 findings
+
+Threat model: other programs changing files at a bad moment, crashes, power loss and unplugged drives. A malicious program already running as the same user is out of scope, since it could delete the files itself.
+
+### Safety and races (20)
+
+| Finding | Outcome |
+|---|---|
+| A file swapped in during the final delete pass could be removed | **Fixed.** Each file goes into a folder nothing else has open, is checked there, then deleted |
+| Listing wasn't tied to the scanned item | **Fixed** in planning and again after setting aside |
+| Discarding an unfinished copy deleted everything in the folder (2 findings) | **Fixed.** After a crash it goes to the Trash; after a failed copy only what the copy made is removed |
+| Placeholder rename on exFAT has a tiny overwrite window | **Reduced.** Placeholder is re-checked right before use. exFAT has no exclusive rename, and refusing exFAT altogether would be worse |
+| Recovery could act outside the test area | **Fixed.** The real destination is checked |
+| Test area could be swapped, or partly invalid (2) | **Fixed.** Tied to the exact folder at launch; any invalid entry blocks everything |
+| Trash could follow a swapped parent | **Fixed** as far as the API allows: real location compared right before, identity and drive after, and put back if wrong |
+| Trashed item compared by file ID only | **Fixed.** Drive is compared too |
+| A drive mounted inside during deletion | **Fixed.** Device checked at every level |
+| Home folders outside /Users | **Fixed.** Every account's real home and its parents are protected |
+| The app itself after being moved | **Fixed.** Uses the running app's current location |
+| Interrupted deletes not found after reconnecting a drive | **Fixed.** Notes use the drive's permanent ID |
+| Notes not guaranteed on disk before moving | **Fixed.** Flushed to the drive first |
+| Tests trusted drive names | **Fixed.** Must be disk images mounted at the exact place |
+| Test clean-up could hit a replaced Trash entry | **Rejected.** Only inside the throwaway images |
+| Edit with its date restored | **Fixed.** Change time compared before setting aside |
+| Failed inspection counted as deleted | **Fixed** |
+| Overlapping selections counted twice | **Fixed** |
+
+### Move and recovery (14)
+
+| Finding | Outcome |
+|---|---|
+| Clean-up by name; placeholder rename | As above |
+| Copy changed after checking, or gone before the original was trashed (2) | **Fixed.** The whole copy is confirmed again before publishing and right before trashing |
+| Flush didn't cover nested folders | **Fixed.** Every folder, then the whole drive |
+| Edits within the same second on HFS+ | **Fixed.** Very recent files on such drives keep the original |
+| Permissions silently dropped | **Fixed.** Only on drives where the user was told |
+| Attributes on links | **Fixed** |
+| Cancelling at the last moment | **Fixed** |
+| Resource forks ignored in the space check, and loaded whole into memory (2) | **Fixed** |
+| Reading back through the cache | **Fixed.** Refused if the drive can't bypass it |
+| Same-drive move: re-check for mounts and iCloud | **Rejected.** The policy check already runs again at execution and refuses mounts; a rename needs no download |
+| Slow comparison of large folders | **Fixed** |

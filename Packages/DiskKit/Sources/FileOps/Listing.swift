@@ -65,6 +65,8 @@ struct Listing {
     var allocated: Int64 = 0
     /// Bytes to read and write when copying.
     var logical: Int64 = 0
+    /// Room needed at the destination, including resource forks.
+    var needed: Int64 = 0
     var isLocked = false
     var hasUndownloaded = false
     var hasSpecialFiles = false
@@ -77,7 +79,7 @@ struct Listing {
         let device = try parent.info().st_dev
         root = try Self.read(name, info, in: parent, device: device, isCancelled: isCancelled)
         var seen: Set<UInt64> = []
-        var count = 0, allocated: Int64 = 0, logical: Int64 = 0, largest: Int64 = 0
+        var count = 0, allocated: Int64 = 0, logical: Int64 = 0, needed: Int64 = 0, largest: Int64 = 0
         var locked = false, cloud = false, special = false, links = false
         root.visitAll { entry in
             count += 1
@@ -88,6 +90,7 @@ struct Listing {
             switch entry.type {
             case S_IFREG:
                 logical += entry.size
+                needed += max(entry.size, entry.allocated)
                 largest = max(largest, entry.size)
                 if entry.links > 1 { links = true }
                 if seen.insert(entry.fileID).inserted { allocated += entry.allocated }
@@ -96,11 +99,12 @@ struct Listing {
             }
         }
         (itemCount, self.allocated, self.logical, largestFile) = (count, allocated, logical, largest)
+        self.needed = needed
         (isLocked, hasUndownloaded, hasSpecialFiles, hasLinks) = (locked, cloud, special, links)
     }
 
     private static func read(
-        _ name: String, _ info: stat, in parent: Descriptor, device: dev_t, isCancelled: () -> Bool,
+        _ name: String, _ info: stat, in parent: Descriptor, device: dev_t, isCancelled: () -> Bool
     ) throws(OperationError) -> Entry {
         if isCancelled() { throw .cancelled }
         // Something mounted inside belongs to another drive.
@@ -119,7 +123,7 @@ struct Listing {
         entry.children.reserveCapacity(names.count)
         for child in names {
             try entry.children.append(read(
-                child, folder.info(of: child), in: folder, device: device, isCancelled: isCancelled,
+                child, folder.info(of: child), in: folder, device: device, isCancelled: isCancelled
             ))
         }
         return entry

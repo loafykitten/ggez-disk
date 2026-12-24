@@ -5,7 +5,7 @@ import Foundation
 public struct PathMapper: Sendable {
     public static let dataVolume = "/System/Volumes/Data"
     public static let system = PathMapper(
-        table: (try? String(contentsOfFile: "/usr/share/firmlinks", encoding: .utf8)) ?? "/Users\tUsers",
+        table: (try? String(contentsOfFile: "/usr/share/firmlinks", encoding: .utf8)) ?? "/Users\tUsers"
     )
 
     private let firmlinks: [String]

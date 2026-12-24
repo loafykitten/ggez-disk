@@ -68,6 +68,27 @@ final class ScanSession: Identifiable {
     private(set) var backStack: [NodeID] = []
     private(set) var forwardStack: [NodeID] = []
 
+    /// Called after a scan or rescan, when sizes and items may have changed.
+    @ObservationIgnored var onTreeReplaced: () -> Void = {}
+
+    // MARK: Finding
+
+    var searchText = "" {
+        didSet { if searchText != oldValue { search() } }
+    }
+
+    private(set) var searchResult: SearchResult?
+    var largestQuery = LargestQuery() {
+        didSet { if largestQuery != oldValue { findLargest() } }
+    }
+
+    private(set) var largest: [NodeID]?
+    private(set) var ideas: [CleanupIdea]?
+    @ObservationIgnored var isAllowed: @Sendable (String) -> Bool = { _ in true }
+
+    private var searchTask: Task<Void, Never>?
+    private var largestTask: Task<Void, Never>?
+    private var ideasTask: Task<Void, Never>?
     private var scanner: DiskScanner?
     private var contentsTask: Task<Void, Never>?
 
@@ -161,6 +182,7 @@ final class ScanSession: Identifiable {
         hovered = nil
         phase = .finished(result.outcome)
         refreshContents()
+        onTreeReplaced()
     }
 
     func cancelScan() {
@@ -199,6 +221,7 @@ final class ScanSession: Identifiable {
             }
             replaceTree(grafted)
             settle()
+            onTreeReplaced()
         }
     }
 
@@ -217,6 +240,49 @@ final class ScanSession: Identifiable {
         snapshot = TreeSnapshot(tree)
         revision += 1
         preview = nil
+        findLargest()
+        findIdeas()
+        search()
+    }
+
+    private func search() {
+        searchTask?.cancel()
+        guard let snapshot, !searchText.trimmingCharacters(in: .whitespaces).isEmpty else {
+            searchResult = nil
+            return
+        }
+        let text = searchText
+        searchTask = Task {
+            // Wait for a pause in typing.
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            let found = await Task.detached { snapshot.tree.search(text) }.value
+            if !Task.isCancelled { searchResult = found }
+        }
+    }
+
+    private func findLargest() {
+        largestTask?.cancel()
+        guard let snapshot else { return }
+        let query = largestQuery, isAllowed = isAllowed
+        largestTask = Task {
+            let found = await Task.detached {
+                snapshot.tree.largest(query) { isAllowed(snapshot.tree.path($0)) }
+            }.value
+            if !Task.isCancelled { largest = found }
+        }
+    }
+
+    private func findIdeas() {
+        ideasTask?.cancel()
+        guard let snapshot else { return }
+        let isAllowed = isAllowed
+        ideasTask = Task {
+            let found = await Task.detached {
+                CleanupIdea.find(in: snapshot.tree) { isAllowed(snapshot.tree.path($0)) }
+            }.value
+            if !Task.isCancelled { ideas = found }
+        }
     }
 
     /// After the tree changed: leave folders that no longer exist and forget dead selections.

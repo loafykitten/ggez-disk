@@ -33,8 +33,16 @@ public enum Refusal: Error, Equatable, Sendable {
 /// Decides what the app may change. Asked when something is added to the Basket, and again right
 /// before every operation.
 public struct SafetyPolicy: Sendable {
-    private let confinement: [String]?
+    /// A test folder, tied to the exact folder that was there when the app started.
+    private struct Area {
+        var path: String
+        var fileSystem: FileSystemID
+        var fileID: UInt64
+    }
+
+    private let confinement: [Area]?
     private let ownApp: String
+    private let homes: [String]
     private let mapper: PathMapper
 
     /// Off limits, along with everything inside.
@@ -66,14 +74,43 @@ public struct SafetyPolicy: Sendable {
         ".com.apple.timemachine.donotpresent", "Backups.backupdb",
     ]
 
-    /// `confinement`: when set, nothing outside these folders may be changed. An empty or invalid
-    /// entry allows nothing.
+    /// `confinement`: when set, nothing outside these folders may be changed. If any of them is
+    /// empty or invalid, nothing may be changed at all.
     public init(
-        confinement: [String]? = nil, ownApp: String = Bundle.main.bundlePath, mapper: PathMapper = .system,
+        confinement: [String]? = nil, ownApp: String? = nil, homes: [String]? = nil, mapper: PathMapper = .system
     ) {
-        self.confinement = confinement
-        self.ownApp = ownApp
         self.mapper = mapper
+        self.ownApp = ownApp ?? Bundle.main.bundlePath
+        self.homes = homes ?? Self.accountHomes()
+        self.confinement = confinement.map { paths in
+            let areas = paths.compactMap { path -> Area? in
+                guard !path.isEmpty, let resolved = Self.resolved(path), resolved != "/" else { return nil }
+                return Self.area(resolved)
+            }
+            return areas.count == paths.count ? areas : []
+        }
+    }
+
+    private static func area(_ path: String) -> Area? {
+        var info = stat(), system = statfs()
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, statfs(path, &system) == 0 else { return nil }
+        return Area(
+            path: path, fileSystem: FileSystemID(first: system.f_fsid.val.0, second: system.f_fsid.val.1),
+            fileID: info.st_ino
+        )
+    }
+
+    /// Home folders can be anywhere, such as on an external drive.
+    private static func accountHomes() -> [String] {
+        var homes = [NSHomeDirectory()]
+        setpwent()
+        defer { endpwent() }
+        while let entry = getpwent() {
+            if entry.pointee.pw_uid >= 500, entry.pointee.pw_uid < 0x7FFF_FFFF, let home = entry.pointee.pw_dir {
+                homes.append(String(cString: home))
+            }
+        }
+        return homes.filter { $0.hasPrefix("/") && $0 != "/" }
     }
 
     /// Returns why the item can't be touched, or nil if it can.
@@ -97,8 +134,10 @@ public struct SafetyPolicy: Sendable {
         }
         if let refusal = homeRefusal(item) { return refusal }
 
-        let app = canonical(ownApp)
-        if item == app || isInside(item, app) || isInside(app, item) { return .thisApp }
+        // The app may have been moved in Finder since it started.
+        for app in [ownApp, Self.runningApp()].compactMap(\.self).map(canonical) where !app.isEmpty {
+            if item == app || isInside(item, app) || isInside(app, item) { return .thisApp }
+        }
         return confinementRefusal(path)
     }
 
@@ -144,27 +183,30 @@ public struct SafetyPolicy: Sendable {
 
     private func homeRefusal(_ item: String) -> Refusal? {
         let parts = item.split(separator: "/")
-        guard parts.count >= 2, parts[0] == "users" else { return nil }
-        let home = "/users/" + parts[1]
-        if Self.keptInHome.contains(where: { canonical(home + $0) == item }) { return .standardFolder }
-        for sealed in Self.sealedInHome.map({ canonical(home + $0) }) {
-            if item == sealed || isInside(item, sealed) { return .systemItem }
+        var candidates = homes.map(canonical)
+        if parts.count >= 2, parts[0] == "users" { candidates.append("/users/" + parts[1]) }
+        for home in candidates {
+            if isInside(home, item) { return .containsProtected }
+            if Self.keptInHome.contains(where: { canonical(home + $0) == item }) { return .standardFolder }
+            for sealed in Self.sealedInHome.map({ canonical(home + $0) }) {
+                if item == sealed || isInside(item, sealed) { return .systemItem }
+            }
         }
         return nil
     }
 
     private func confinementRefusal(_ path: String, allowRoot: Bool = false) -> Refusal? {
         guard let confinement else { return nil }
-        for allowed in confinement where !allowed.isEmpty {
-            // Links are resolved on both sides, so neither can point somewhere else.
-            guard allowed != "/", let area = Self.resolved(allowed), area != "/" else { continue }
-            let parent = (path as NSString).deletingLastPathComponent
-            guard let folder = Self.resolved(allowRoot ? path : parent) else { continue }
-            var here = statfs(), there = statfs()
-            guard statfs(folder, &here) == 0, statfs(area, &there) == 0,
-                  here.f_fsid.val.0 == there.f_fsid.val.0, here.f_fsid.val.1 == there.f_fsid.val.1
+        // Links are resolved, so a path can't lead somewhere else.
+        guard let folder = Self.resolved(allowRoot ? path : (path as NSString).deletingLastPathComponent),
+              let here = Self.area(folder)
+        else { return .outsideTestArea }
+        for area in confinement where folder == area.path || folder.hasPrefix(area.path + "/") {
+            // Still the same folder on the same drive as when the app started?
+            guard let now = Self.area(area.path), now.fileID == area.fileID, now.fileSystem == area.fileSystem,
+                  here.fileSystem == area.fileSystem
             else { continue }
-            if folder == area || folder.hasPrefix(area + "/") { return nil }
+            return nil
         }
         return .outsideTestArea
     }
@@ -177,6 +219,15 @@ public struct SafetyPolicy: Sendable {
 
     private func isInside(_ path: String, _ folder: String) -> Bool {
         folder == "/" ? path != "/" : path.hasPrefix(folder + "/")
+    }
+
+    /// Where the running app is now, even if it was moved or renamed.
+    private static func runningApp() -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(4 * MAXPATHLEN))
+        guard proc_pidpath(getpid(), &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        let path = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        guard let end = path.range(of: ".app/", options: .caseInsensitive) else { return nil }
+        return String(path[..<end.upperBound].dropLast())
     }
 
     private static func resolved(_ path: String) -> String? {

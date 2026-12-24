@@ -37,14 +37,14 @@ public struct SunburstLayout: Sendable {
 
     public init(
         tree: FileTree, root: NodeID, rings ringCount: Int = maximumRings,
-        smallest: Double = smallestFraction,
+        smallest: Double = smallestFraction
     ) {
         self.root = root
         totalSize = tree.size(root)
         guard totalSize > 0 else { return }
         let ringCount = min(max(1, ringCount), Self.maximumRings)
         var level = [Segment(
-            node: root, style: .folder, ring: 0, start: 0, end: 1, size: totalSize, branch: 0, order: 0, mergedCount: 0,
+            node: root, style: .folder, ring: 0, start: 0, end: 1, size: totalSize, branch: 0, order: 0, mergedCount: 0
         )]
         // Ring by ring, so segments in each ring come out ordered by angle.
         for ring in 1 ... ringCount {
@@ -61,7 +61,7 @@ public struct SunburstLayout: Sendable {
     }
 
     private static func split(
-        _ parent: Segment, ring: Int, tree: FileTree, total: Int64, smallest: Double,
+        _ parent: Segment, ring: Int, tree: FileTree, total: Int64, smallest: Double
     ) -> [Segment] {
         let scale = 1 / Double(total)
         var large: [NodeID] = []
@@ -87,17 +87,22 @@ public struct SunburstLayout: Sendable {
             }
             result.append(Segment(
                 node: child, style: style, ring: ring, start: position, end: end, size: size,
-                branch: ring == 1 ? order : parent.branch, order: order, mergedCount: 0,
+                branch: ring == 1 ? order : parent.branch, order: order, mergedCount: 0
             ))
             position = end
         }
         if Double(remaining) * scale >= smallest {
             result.append(Segment(
                 node: parent.node, style: .merged, ring: ring, start: position, end: parent.end, size: remaining,
-                branch: ring == 1 ? large.count : parent.branch, order: large.count, mergedCount: smallCount,
+                branch: ring == 1 ? large.count : parent.branch, order: large.count, mergedCount: smallCount
             ))
         }
         return result
+    }
+
+    /// The outermost ring in use.
+    public var depth: Int {
+        segments.last?.ring ?? 0
     }
 
     /// The segment at an angle, in constant-ish time.
@@ -135,6 +140,11 @@ public enum SunburstGeometry {
             if left <= 0 { return result }
         }
         return result + left * (widths.last ?? 0)
+    }
+
+    /// How much larger a chart with few rings can be drawn in the same space.
+    public static func scale(depth: Int) -> Double {
+        min(1.4, 1 / radius(Double(max(1, depth))))
     }
 
     public enum Hit: Equatable, Sendable {

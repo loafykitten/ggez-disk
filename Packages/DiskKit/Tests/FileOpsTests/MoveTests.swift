@@ -7,7 +7,7 @@ import Testing
 extension OperationTests {
     struct MoveTests {
         private func move(
-            _ item: FileItem, to destination: String, _ operations: FileOperations,
+            _ item: FileItem, to destination: String, _ operations: FileOperations
         ) throws -> OperationResult.Outcome {
             let plan = try operations.planMove(of: [item], to: destination)
             if let problem = plan.problems.first { return problem.outcome }
@@ -31,7 +31,7 @@ extension OperationTests {
             try space.write("folder/sub/a.txt")
             for destination in ["folder", "folder/sub"] {
                 guard case .failed(.unsupported) = try move(
-                    space.item("folder"), to: space.path(destination), space.operations(),
+                    space.item("folder"), to: space.path(destination), space.operations()
                 ) else { throw Failure("moved into itself") }
             }
             #expect(space.exists("folder/sub/a.txt"))
@@ -78,7 +78,7 @@ extension OperationTests {
                     .destinationOfSymbolicLink(atPath: target.path("folder/link")) == "big.bin")
             }
             #expect(!target.names().contains { $0.hasPrefix(".ggez") })
-            #expect(source.journal.unfinished().isEmpty)
+            #expect(source.journal.unfinished().found.isEmpty)
         }
 
         @Test func linksCannotGoToExFAT() throws {
@@ -86,7 +86,7 @@ extension OperationTests {
             try source.write("folder/a.txt")
             symlink("a.txt", source.path("folder/link"))
             guard case .failed(.unsupported) = try move(
-                source.item("folder"), to: target.root, source.operations(),
+                source.item("folder"), to: target.root, source.operations()
             ) else { throw Failure("links were lost") }
             #expect(source.exists("folder/link"))
         }
@@ -132,7 +132,7 @@ extension OperationTests {
             #expect(try move(source.item("folder"), to: target.root, operations) == .failed(.changed))
             #expect(source.read("folder/a.txt") == "two")
             #expect(target.names().isEmpty)
-            #expect(source.journal.unfinished().isEmpty)
+            #expect(source.journal.unfinished().found.isEmpty)
         }
 
         @Test func sourceEditedAfterTheCopyKeepsBoth() throws {
@@ -179,42 +179,162 @@ extension OperationTests {
             #expect(try move(source.item("folder"), to: target.root, operations) == .failed(.cancelled))
             #expect(source.exists("folder/big.bin"))
             #expect(target.names().isEmpty)
-            #expect(source.journal.unfinished().isEmpty)
+            #expect(source.journal.unfinished().found.isEmpty)
         }
 
-        @Test func anInterruptedCopyCanBeDiscarded() throws {
+        @Test func anInterruptedCopyGoesToTheTrash() throws {
             let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
-            let id = UUID(), folder = ".ggez-partial-" + id.uuidString
+            let id = UUID(), folder = Journal.Entry.folderName(.copying, id)
             try target.write(folder + "/half/a.txt", "half")
-            chmod(target.path(folder + "/half"), 0o500)
-            let item = try target.item(folder)
-            let entry = Journal.Entry(
-                id: id, purpose: .copying, folder: target.path(folder), folderID: item.fileID,
-                fileSystem: item.fileSystem, original: source.path("half"), date: .now,
-            )
-            try source.journal.add(entry)
-            #expect(source.journal.unfinished() == [entry])
-            try source.operations().discardUnfinishedCopy(entry)
+            try target.write(folder + "/someone else's.txt", "precious")
+            let entry = try target.note(.copying, id: id, folder: folder, item: "half")
+            let found = target.journal.unfinished().found
+            #expect(found.map(\.entry) == [entry])
+            try source.operations().discardUnfinishedCopy(found[0])
             #expect(target.names().isEmpty)
-            #expect(source.journal.unfinished().isEmpty)
+            let trash = "/Volumes/GGEZTiny/.Trashes/\(getuid())/" + folder
+            #expect(try String(contentsOfFile: trash + "/someone else's.txt", encoding: .utf8) == "precious")
+            try FileManager.default.removeItem(atPath: trash)
         }
 
-        @Test func aForgedJournalNoteIsIgnored() throws {
+        @Test func aForgedNoteIsIgnored() throws {
             let space = try Workspace()
             try space.write("precious/a.txt", "precious")
-            let item = try space.item("precious")
             for purpose in [Journal.Entry.Purpose.copying, .deleting] {
-                let entry = Journal.Entry(
-                    id: UUID(), purpose: purpose, folder: space.path("precious"), folderID: item.fileID,
-                    fileSystem: item.fileSystem, original: space.path("x"), date: .now,
-                )
-                try space.journal.add(entry)
-                #expect(throws: OperationError.self) { try space.operations().discardUnfinishedCopy(entry) }
-                #expect(throws: OperationError.self) { try space.operations().putBack(entry) }
+                let entry = try space.note(purpose, id: UUID(), folder: "precious", item: "x")
+                #expect(space.journal.unfinished().found.isEmpty)
+                let work = Journal.Unfinished(entry: entry, folder: space.path("precious"))
+                #expect(throws: OperationError.self) { try space.operations().discardUnfinishedCopy(work) }
+                #expect(throws: OperationError.self) { try space.operations().putBack(work) }
             }
-            #expect(space.journal.unfinished().isEmpty)
             #expect(space.read("precious/a.txt") == "precious")
         }
+
+        // MARK: From the adversarial review
+
+        @Test func aFileAddedBesideTheCopyIsNotDeleted() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            let path = try source.write("folder/a.txt", "one"), root = target.root
+            let operations = source.operations(at: .copied) {
+                Workspace.overwrite(path, "two") // Makes the move fail, so the copy is cleaned up.
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [] {
+                    let extra = root + "/" + name + "/folder/extra.txt"
+                    FileManager.default.createFile(atPath: extra, contents: Data("precious".utf8))
+                }
+            }
+            #expect(throws: Never.self) { _ = try move(source.item("folder"), to: target.root, operations) }
+            #expect(source.read("folder/a.txt") == "two")
+            let left = target.names()
+            #expect(left.count == 1)
+            #expect(target.names((left.first ?? "") + "/folder") == ["extra.txt"])
+            #expect(source.journal.unfinished().found.count == 1)
+        }
+
+        @Test func aCopyDamagedAfterCheckingIsNotTrusted() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("a.txt", "one")
+            let root = target.root
+            let operations = source.operations(at: .copied) {
+                for name in (try? FileManager.default.contentsOfDirectory(atPath: root)) ?? [] {
+                    Workspace.overwrite(root + "/" + name + "/a.txt", "two")
+                }
+            }
+            guard case .failed(.copyMismatch) = try move(source.item("a.txt"), to: root, operations)
+            else { throw Failure("trusted a damaged copy") }
+            #expect(source.read("a.txt") == "one")
+        }
+
+        @Test func aCopyThatDisappearsKeepsTheOriginal() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("a.txt", "one")
+            let copy = target.path("a.txt")
+            for replaced in [false, true] {
+                let operations = source.operations(at: .beforeTrashingSource) {
+                    unlink(copy)
+                    if replaced { FileManager.default.createFile(atPath: copy, contents: Data("???".utf8)) }
+                }
+                guard case .copied = try move(source.item("a.txt"), to: target.root, operations)
+                else { throw Failure("trashed the only copy") }
+                #expect(source.read("a.txt") == "one")
+                unlink(copy)
+            }
+        }
+
+        @Test func cancellingAtTheVeryEndKeepsTheOriginal() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("a.txt", "one")
+            let box = OperationsBox()
+            let operations = source.operations(at: .beforeTrashingSource) { box.operations?.cancel() }
+            box.operations = operations
+            guard case .copied = try move(source.item("a.txt"), to: target.root, operations)
+            else { throw Failure("ignored cancel") }
+            #expect(source.exists("a.txt"))
+            #expect(target.read("a.txt") == "one")
+        }
+
+        @Test func aRecentFileOnAnOldFormatKeepsTheOriginal() throws {
+            // HFS+ only stores whole seconds, so an edit right now couldn't be noticed.
+            let source = try Workspace(on: "GGEZHfs"), target = try Workspace(on: "GGEZTiny")
+            let path = try source.write("a.txt", "one")
+            let operations = source.operations(at: .copied) { Workspace.overwrite(path, "two") }
+            let outcome = try move(source.item("a.txt"), to: target.root, operations)
+            #expect(outcome == .failed(.changed))
+            #expect(source.read("a.txt") == "two")
+        }
+
+        @Test func attributesOnLinksAndPermissionsArrive() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("folder/tool.sh", "x")
+            chmod(source.path("folder/tool.sh"), 0o751)
+            symlink("tool.sh", source.path("folder/link"))
+            var note = Array("n".utf8)
+            setxattr(source.path("folder/link"), "com.example.note", &note, 1, 0, XATTR_NOFOLLOW)
+            let outcome = try move(source.item("folder"), to: target.root, source.operations())
+            source.clean(outcome)
+            guard case .moved = outcome else { throw Failure("\(outcome)") }
+            var value: [UInt8] = [0, 0]
+            #expect(getxattr(target.path("folder/link"), "com.example.note", &value, 2, 0, XATTR_NOFOLLOW) == 1)
+            var info = stat()
+            stat(target.path("folder/tool.sh"), &info)
+            #expect(info.st_mode & 0o777 == 0o751)
+        }
+
+        @Test func resourceForksCountTowardsTheRoomNeeded() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("a", "")
+            try Data(repeating: 9, count: 40 << 20).write(to: URL(filePath: source.path("a/..namedfork/rsrc")))
+            #expect(throws: OperationError.self) {
+                try source.operations().planMove(of: [source.item("a")], to: target.root)
+            }
+        }
+
+        @Test func ejectingTheDestinationKeepsTheOriginal() throws {
+            let source = try Workspace(), drive = try TemporaryDrive()
+            try source.write("folder/a.txt", "one")
+            for stage in [FileOperations.Stage.copied, .published, .beforeTrashingSource] {
+                let mount = try drive.connect(as: "mount")
+                let policy = SafetyPolicy(confinement: ["/Volumes/GGEZDest", mount])
+                let box = DriveBox(drive)
+                let operations = FileOperations(policy: policy, journal: source.journal, hook: { current, _ in
+                    if current == stage { box.eject() }
+                })
+                let plan = try operations.planMove(of: [source.item("folder")], to: mount)
+                #expect(!operations.move(plan)[0].isGone, "\(stage)")
+                #expect(source.read("folder/a.txt") == "one")
+            }
+        }
+    }
+}
+
+/// Hands a drive to a hook that runs on the same thread.
+private final class DriveBox: @unchecked Sendable {
+    private let drive: TemporaryDrive
+    init(_ drive: TemporaryDrive) {
+        self.drive = drive
+    }
+
+    func eject() {
+        try? drive.eject()
     }
 }
 

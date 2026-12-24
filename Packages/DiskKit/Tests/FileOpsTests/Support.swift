@@ -8,7 +8,12 @@ import Testing
 /// Every operation in these tests happens on the disk images from `scripts/make-fixture.sh`.
 enum TestDrives {
     static let names = ["GGEZTest", "GGEZDest", "GGEZExfat", "GGEZHfs", "GGEZTiny"]
-    static let areMounted = names.allSatisfy { FileManager.default.fileExists(atPath: "/Volumes/" + $0) }
+    /// Real disk images at exactly these places, not folders or drives that happen to share the name.
+    static let areMounted = names.allSatisfy { name in
+        let volume = Volume(url: URL(filePath: "/Volumes/" + name, directoryHint: .isDirectory))
+        return volume?.kind == .diskImage && volume?.mountPath == "/Volumes/" + name && volume?.name == name
+    }
+
     static let policy = SafetyPolicy(confinement: names.map { "/Volumes/" + $0 })
 }
 
@@ -28,7 +33,7 @@ final class Workspace {
 
     deinit {
         for path in trashed + [root] where path.hasPrefix("/Volumes/GGEZ") {
-            chmod(path, 0o700)
+            lchmod(path, 0o700)
             try? FileManager.default.removeItem(atPath: path)
         }
         try? FileManager.default.removeItem(at: journalFolder)
@@ -42,7 +47,7 @@ final class Workspace {
     func write(_ relative: String, _ content: Data) throws -> String {
         let path = path(relative)
         try FileManager.default.createDirectory(
-            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true,
+            atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true
         )
         try content.write(to: URL(filePath: path))
         return path
@@ -91,14 +96,14 @@ final class Workspace {
     }
 
     func operations(
-        _ hook: (@Sendable (FileOperations.Stage, String) -> Void)? = nil,
+        _ hook: (@Sendable (FileOperations.Stage, String) -> Void)? = nil
     ) -> FileOperations {
         FileOperations(policy: TestDrives.policy, journal: journal, hook: hook)
     }
 
     /// Runs `body` the first time `stage` is reached.
     func operations(
-        at stage: FileOperations.Stage, _ body: @escaping @Sendable () -> Void,
+        at stage: FileOperations.Stage, _ body: @escaping @Sendable () -> Void
     ) -> FileOperations {
         let once = Once()
         return operations { current, _ in
@@ -122,5 +127,68 @@ extension [OperationResult] {
     var error: OperationError? {
         if case let .failed(error) = first?.outcome { return error }
         return nil
+    }
+}
+
+extension Workspace {
+    /// A note about a folder, as if the app had stopped while using it.
+    func note(_ purpose: Journal.Entry.Purpose, id: UUID, folder: String, item: String) throws -> Journal.Entry {
+        let entry = try Journal.Entry(
+            purpose: purpose, id: id, folder: Descriptor.folder(path(folder)), itemName: item
+        )
+        try journal.add(entry)
+        return entry
+    }
+}
+
+/// A small disk image that a test can eject and reconnect.
+final class TemporaryDrive {
+    let folder: URL
+    private var device = ""
+
+    init() throws {
+        folder = FileManager.default.temporaryDirectory.appending(path: "ggez-drive-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Self.run("create", "-quiet", "-size", "20m", "-fs", "APFS", "-volname", "GGEZTemporary", image)
+    }
+
+    private var image: String {
+        folder.path + "/drive.dmg"
+    }
+
+    /// Returns where it was mounted.
+    func connect(as name: String) throws -> String {
+        let mount = folder.path + "/" + name
+        try FileManager.default.createDirectory(atPath: mount, withIntermediateDirectories: true)
+        let output = try Self.run("attach", "-nobrowse", "-mountpoint", mount, image)
+        device = output.split(separator: "\n").first?.split(separator: " ").first.map(String.init) ?? ""
+        guard let resolved = realpath(mount, nil) else { throw Failure("not mounted") }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    func eject() throws {
+        guard !device.isEmpty else { return }
+        try Self.run("detach", "-quiet", "-force", device)
+        device = ""
+    }
+
+    deinit {
+        try? eject()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    @discardableResult
+    private static func run(_ arguments: String...) throws -> String {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(filePath: "/usr/bin/hdiutil")
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw Failure("hdiutil \(arguments) failed") }
+        return String(decoding: data, as: UTF8.self)
     }
 }

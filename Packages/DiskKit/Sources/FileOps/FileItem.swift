@@ -19,7 +19,7 @@ public struct FileItem: Sendable, Equatable {
 
     public init(tree: FileTree, node: NodeID) {
         self.init(
-            path: tree.path(node), fileSystem: tree.fileSystem, fileID: tree.fileID(node), kind: tree.kind(node),
+            path: tree.path(node), fileSystem: tree.fileSystem, fileID: tree.fileID(node), kind: tree.kind(node)
         )
     }
 
@@ -41,6 +41,13 @@ public struct FileItem: Sendable, Equatable {
         case .synthetic: false
         }
         return kindMatches && fileID != 0 && info.st_ino == fileID
+    }
+
+    func matches(_ entry: Listing.Entry) -> Bool {
+        var info = stat()
+        info.st_mode = entry.type
+        info.st_ino = entry.fileID
+        return matches(info)
     }
 }
 

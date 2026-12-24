@@ -28,14 +28,14 @@ struct TargetView: View {
             Banner(
                 symbol: "testtube.2",
                 tint: .purple,
-                text: "Test mode: files can only be changed on the test drives.",
+                text: "Test mode: files can only be changed on the test drives."
             )
         }
         if !model.isConnected(session.target) {
             Banner(
                 symbol: "externaldrive.badge.xmark",
                 tint: .orange,
-                text: "This drive is disconnected. You're looking at the last scan.",
+                text: "This drive is disconnected. You're looking at the last scan."
             )
         }
         if case let .finished(outcome) = session.phase {
@@ -44,19 +44,19 @@ struct TargetView: View {
                 Banner(
                     symbol: "exclamationmark.circle",
                     tint: .orange,
-                    text: "The scan was stopped early, so sizes are incomplete.",
+                    text: "The scan was stopped early, so sizes are incomplete."
                 ) { rescanButton }
             case .tooLarge:
                 Banner(
                     symbol: "exclamationmark.circle",
                     tint: .orange,
-                    text: "There are too many items to show at once. Scan a single folder instead.",
+                    text: "There are too many items to show at once. Scan a single folder instead."
                 )
             case .disconnected:
                 Banner(
                     symbol: "exclamationmark.circle",
                     tint: .orange,
-                    text: "The drive went away during the scan, so sizes are incomplete.",
+                    text: "The drive went away during the scan, so sizes are incomplete."
                 )
             case .complete:
                 if session.progress.unreadable > 0 { unreadableBanner }
@@ -133,7 +133,7 @@ private struct ScanningView: View {
                 if let preview = session.preview, preview.layout.totalSize > 0 {
                     SunburstView(
                         snapshot: preview.tree, layout: preview.layout, revision: 0, hovered: .constant(nil),
-                        isInteractive: false,
+                        isInteractive: false
                     )
                 } else {
                     ProgressView().controlSize(.large)

@@ -21,7 +21,7 @@ struct BrowseView: View {
     var body: some View {
         if let snapshot = session.snapshot, let contents = session.contents {
             VStack(spacing: 0) {
-                BreadcrumbBar(session: session, tree: snapshot.tree)
+                BreadcrumbBar(session: session, tree: snapshot.tree, current: contents.folder)
                 HStack(spacing: 0) {
                     chart(snapshot, contents)
                     Divider()
@@ -43,7 +43,7 @@ struct BrowseView: View {
                 SunburstView(
                     snapshot: snapshot, layout: contents.layout, revision: session.revision,
                     hovered: $session.hovered, canGoUp: session.canGoUp,
-                    onOpen: { session.open($0) }, onSelect: { session.selection = [$0] }, onUp: { session.goUp() },
+                    onOpen: { session.open($0) }, onSelect: { session.selection = [$0] }, onUp: { session.goUp() }
                 )
                 .frame(maxWidth: 760, maxHeight: 760)
             }
@@ -56,9 +56,10 @@ struct BrowseView: View {
 struct BreadcrumbBar: View {
     let session: ScanSession
     let tree: FileTree
+    let current: NodeID
 
     var body: some View {
-        let trail = Array(tree.ancestors(session.current).reversed()) + [session.current]
+        let trail = Array(tree.ancestors(current).reversed()) + [current]
         ScrollView(.horizontal) {
             HStack(spacing: 4) {
                 ForEach(trail, id: \.self) { node in
@@ -69,8 +70,8 @@ struct BreadcrumbBar: View {
                         session.open(node)
                     } label: {
                         Text(node == FileTree.root ? session.name : tree.name(node))
-                            .fontWeight(node == session.current ? .semibold : .regular)
-                            .foregroundStyle(node == session.current ? .primary : .secondary)
+                            .fontWeight(node == current ? .semibold : .regular)
+                            .foregroundStyle(node == current ? .primary : .secondary)
                             .lineLimit(1)
                             .padding(.horizontal, 6).padding(.vertical, 3)
                             .contentShape(.rect)
@@ -79,10 +80,13 @@ struct BreadcrumbBar: View {
                 }
             }
             .padding(.horizontal, 12)
+            .frame(maxHeight: .infinity)
         }
         .scrollIndicators(.never)
-        .defaultScrollAnchor(.trailing, for: .alignment)
-        .defaultScrollAnchor(.leading, for: .initialOffset)
+        // Short trails start at the left; long ones show their end.
+        .defaultScrollAnchor(.leading, for: .alignment)
+        .defaultScrollAnchor(.trailing, for: .initialOffset)
+        .defaultScrollAnchor(.trailing, for: .sizeChanges)
         .frame(height: 34)
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -107,7 +111,7 @@ struct ItemList: View {
             List(selection: $session.selection) {
                 ForEach(Array(contents.rows.enumerated()), id: \.element) { index, node in
                     ItemRow(
-                        session: session, tree: tree, node: node, share: share(node), color: color(node, index),
+                        session: session, tree: tree, node: node, share: share(node), color: color(node, index)
                     )
                     .listRowSeparator(.hidden)
                 }
@@ -200,7 +204,7 @@ struct ItemRow: View {
                     Text(tree.name(node)).lineLimit(1).truncationMode(.middle)
                     badges
                     Spacer(minLength: 6)
-                    Text(tree.size(node).formattedSize).monospacedDigit().foregroundStyle(.secondary)
+                    Text(tree.shownSize(node)).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Capsule().fill(color).frame(height: 4)
                     .scaleEffect(x: max(0.012, share), anchor: .leading)
@@ -218,7 +222,7 @@ struct ItemRow: View {
             if inside { session.hovered = node } else if session.hovered == node { session.hovered = nil }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(tree.name(node)), \(tree.size(node).formattedSize)")
+        .accessibilityLabel("\(tree.name(node)), \(tree.shownSize(node))")
     }
 
     @ViewBuilder private var badges: some View {
@@ -249,6 +253,14 @@ struct ItemRow: View {
         .buttonStyle(.plain)
         .help(text)
         .popover(isPresented: $showsInfo) { Text(text).frame(width: 280, alignment: .leading).padding(14) }
+    }
+}
+
+extension FileTree {
+    /// A dash when the size isn't known, rather than a misleading zero.
+    func shownSize(_ node: NodeID) -> String {
+        let unknown = flags(node).contains(.unreadable) || flags(node).contains(.mountPoint)
+        return size(node) == 0 && unknown ? "—" : size(node).formattedSize
     }
 }
 

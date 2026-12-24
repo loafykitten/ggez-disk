@@ -9,6 +9,8 @@ final class AppModel {
     private(set) var sessions: [ScanTarget: ScanSession] = [:]
     private(set) var access = FileAccess.unknown
     var selection: ScanTarget?
+    let trashReminder = TrashReminder()
+    @ObservationIgnored private(set) lazy var basket = Basket(model: self)
     var showsAccessGuide = false
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -24,6 +26,7 @@ final class AppModel {
         }
         Task {
             await refreshVolumes()
+            await basket.checkUnfinished()
             if let path = LaunchOptions.current.scanPath {
                 let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)
                 if case .folder = target { addFolder(path) }
@@ -47,6 +50,9 @@ final class AppModel {
     func session(for target: ScanTarget) -> ScanSession {
         if let existing = sessions[target] { return existing }
         let session = ScanSession(target: target, volume: volume(for: target))
+        let policy = basket.policy
+        session.isAllowed = { policy.refusal(for: $0) == nil }
+        session.onTreeReplaced = { [weak self] in self?.basket.refresh(target) }
         sessions[target] = session
         return session
     }
@@ -84,6 +90,7 @@ final class AppModel {
         sessions[target]?.cancelScan()
         sessions[target] = nil
         folders.removeAll { $0 == target }
+        basket.refresh(target)
         if selection == target { selection = volumes.first.map { .volume($0.mountPath) } }
     }
 
@@ -130,7 +137,7 @@ final class AppModel {
         }
         // Let go of a drive that is being ejected, or macOS says it's in use.
         observers.append(center.addObserver(
-            forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main,
+            forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main
         ) { [weak self] note in
             let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
             MainActor.assumeIsolated {
@@ -144,12 +151,16 @@ final class AppModel {
             }
         })
         observers.append(NotificationCenter.default.addObserver(
-            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main,
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.refreshAccess()
-                Task { await self.refreshVolumes() }
+                self.trashReminder.refresh()
+                Task {
+                    await self.refreshVolumes()
+                    await self.basket.checkUnfinished()
+                }
             }
         })
     }

@@ -9,7 +9,7 @@ public enum VolumeScan {
         let names = volume.kind == .startup ? [systemName, unaccountedName] : [unaccountedName]
         return try DiskScanner(
             path: volume.scanPath, workers: workers ?? volume.suggestedWorkers,
-            synthetic: names.map { .init(name: $0) },
+            synthetic: names.map { .init(name: $0) }
         )
     }
 

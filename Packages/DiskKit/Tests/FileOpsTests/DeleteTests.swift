@@ -56,6 +56,20 @@ extension OperationTests {
             #expect(space.read("elsewhere/a.txt") == "precious")
         }
 
+        @Test func aParentSwappedForALinkAfterCheckingIsNotFollowed() throws {
+            let space = try Workspace()
+            try space.write("real/a.txt", "mine")
+            try space.write("elsewhere/a.txt", "precious")
+            let real = space.path("real"), moved = space.path("moved"), elsewhere = space.path("elsewhere")
+            let operations = space.operations(at: .checked) {
+                rename(real, moved)
+                symlink(elsewhere, real)
+            }
+            #expect(try operations.trash([space.item("real/a.txt")]).error == .changed)
+            #expect(space.read("elsewhere/a.txt") == "precious")
+            #expect(space.read("moved/a.txt") == "mine")
+        }
+
         @Test func refusesLockedFilesAndMissingOnes() throws {
             let space = try Workspace()
             let path = try space.write("a.txt")
@@ -92,7 +106,7 @@ extension OperationTests {
             #expect(operations.deletePermanently(plan).map(\.outcome) == [.deleted])
             #expect(space.names() == ["target.txt"])
             #expect(space.read("target.txt") == "precious")
-            #expect(space.journal.unfinished().isEmpty)
+            #expect(space.journal.unfinished().found.isEmpty)
         }
 
         @Test func filesAddedAfterConfirmingAreKept() throws {
@@ -133,7 +147,7 @@ extension OperationTests {
             guard case .partlyDeleted = operations.deletePermanently(plan).error else { throw Failure("deleted") }
             #expect(space.names() == ["folder"])
             #expect(space.read("folder/late.txt") == "late")
-            #expect(space.journal.unfinished().isEmpty)
+            #expect(space.journal.unfinished().found.isEmpty)
         }
 
         @Test func anItemSwappedInBeforeDeletingIsPutBack() throws {
@@ -174,12 +188,12 @@ extension OperationTests {
             #expect(space.read("a.txt") == "newcomer")
 
             // The next launch offers to put it back, without replacing the newcomer.
-            let unfinished = space.journal.unfinished()
+            let unfinished = space.journal.unfinished().found
             #expect(unfinished.count == 1)
             try space.operations().putBack(unfinished[0])
             #expect(space.names() == ["a 2.txt", "a.txt"])
             #expect(space.read("a 2.txt") == "edit")
-            #expect(space.journal.unfinished().isEmpty)
+            #expect(space.journal.unfinished().found.isEmpty)
         }
 
         @Test func refusesUnreadableAndLockedContents() throws {
@@ -221,6 +235,78 @@ extension OperationTests {
             }
             #expect(outcomes == [.deleted])
             #expect(space.names().isEmpty)
+        }
+
+        // MARK: From the adversarial review
+
+        @Test func aFileSwappedInWhileDeletingSurvives() throws {
+            let space = try Workspace()
+            try space.write("folder/a.txt", "x")
+            try space.write("precious.txt", "y") // Same size.
+            let open = Darwin.open(space.path("folder"), O_RDONLY), precious = space.path("precious.txt")
+            defer { close(open) }
+            let operations = space.operations(at: .verifiedAside) {
+                renameat(open, "a.txt", open, "renamed.txt")
+                renameat(AT_FDCWD, precious, open, "a.txt")
+            }
+            let plan = try operations.planDeletion(of: [space.item("folder")])
+            guard case .partlyDeleted = operations.deletePermanently(plan).error else { throw Failure("deleted") }
+            #expect(space.read("folder/a.txt") == "y")
+            #expect(space.read("folder/renamed.txt") == "x")
+        }
+
+        @Test func anEditWithItsDateRestoredIsNoticed() throws {
+            let space = try Workspace()
+            let path = try space.write("a.txt", "one")
+            let operations = space.operations()
+            let plan = try operations.planDeletion(of: [space.item("a.txt")])
+            var info = stat()
+            stat(path, &info)
+            Workspace.overwrite(path, "two")
+            var times = [info.st_atimespec, info.st_mtimespec]
+            utimensat(AT_FDCWD, path, &times, 0)
+            #expect(operations.deletePermanently(plan).error == .changed)
+            #expect(space.read("a.txt") == "two")
+        }
+
+        @Test func overlappingSelectionsAreHandledOnce() throws {
+            let space = try Workspace()
+            try space.write("folder/a.txt")
+            let operations = space.operations()
+            let plan = try operations.planDeletion(of: [
+                space.item("folder/a.txt"), space.item("folder"), space.item("folder"),
+            ])
+            #expect(plan.itemCount == 2)
+            #expect(operations.deletePermanently(plan).map(\.outcome) == [.deleted])
+        }
+
+        @Test func anInterruptedDeleteSurvivesReconnectingElsewhere() throws {
+            let drive = try TemporaryDrive()
+            let space = try Workspace(), id = UUID()
+            var mount = try drive.connect(as: "first")
+            let name = Journal.Entry.folderName(.deleting, id)
+            // As if the app stopped right after moving "report" aside, with one file mid-deletion.
+            let bin = mount + "/work/" + name + "/" + UUID().uuidString
+            try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: mount + "/work/" + name + "/report", contents: Data("mine".utf8))
+            FileManager.default.createFile(atPath: bin + "/item", contents: Data("half".utf8))
+            try space.journal.add(Journal.Entry(
+                purpose: .deleting, id: id, folder: Descriptor.folder(mount + "/work/" + name), itemName: "report"
+            ))
+            #expect(space.journal.unfinished().found.count == 1)
+
+            try drive.eject()
+            #expect(space.journal.unfinished().found.isEmpty)
+            #expect(space.journal.unfinished().waiting.map(\.driveName) == ["GGEZTemporary"])
+
+            mount = try drive.connect(as: "second place")
+            let found = space.journal.unfinished().found
+            #expect(found.count == 1)
+            let operations = FileOperations(policy: SafetyPolicy(confinement: [mount]), journal: space.journal)
+            try operations.putBack(found[0])
+            #expect(try String(contentsOfFile: mount + "/work/report", encoding: .utf8) == "mine")
+            #expect(try String(contentsOfFile: mount + "/work/report (recovered)/item", encoding: .utf8) == "half")
+            #expect(space.journal.unfinished().waiting.isEmpty)
         }
 
         /// The number shown to the user, compared with what the drive really gives back.

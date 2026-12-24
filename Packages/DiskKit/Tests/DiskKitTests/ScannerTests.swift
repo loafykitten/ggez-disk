@@ -47,7 +47,7 @@ struct DecoderTests {
                     copy.storeBytes(
                         of: UInt8.random(in: 0 ... 255, using: &random),
                         toByteOffset: Int.random(in: 0 ..< size, using: &random),
-                        as: UInt8.self,
+                        as: UInt8.self
                     )
                 }
                 let decoded = ggez_decode_batch(copy, size, count, &entries)
@@ -102,7 +102,7 @@ struct ScannerTests {
             try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(
                 at: folder.appending(path: "root"),
-                withIntermediateDirectories: true,
+                withIntermediateDirectories: true
             )
             try Data(count: 100_000).write(to: real.appending(path: "x"))
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)

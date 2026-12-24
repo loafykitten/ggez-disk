@@ -7,7 +7,7 @@ struct FileTreeTests {
     static func linkedTree() -> FileTree {
         var tree = FileTree(rootPath: "/r")
         let first = tree.appendChildren(
-            [item("B", folder: true), item("A", folder: true), item("C", folder: true, id: 3)], to: 0,
+            [item("B", folder: true), item("A", folder: true), item("C", folder: true, id: 3)], to: 0
         )
         tree.appendChildren([item("file", 10, id: 7, links: 2)], to: first)
         tree.appendChildren([item("file", 10, id: 7, links: 2)], to: first + 1)

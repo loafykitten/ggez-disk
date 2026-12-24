@@ -299,7 +299,7 @@ public struct FileTree: Sendable {
         newest.append(item.modified)
         if item.linkCount > 1 || item.cloneCount > 1 {
             shared.append(SharedStorage(
-                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount,
+                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount
             ))
         }
     }

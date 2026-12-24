@@ -9,7 +9,7 @@ struct Palette {
             RGB(
                 red: red + (other.red - red) * amount,
                 green: green + (other.green - green) * amount,
-                blue: blue + (other.blue - blue) * amount,
+                blue: blue + (other.blue - blue) * amount
             )
         }
 

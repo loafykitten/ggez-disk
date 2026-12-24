@@ -25,6 +25,7 @@ public struct DeletionPlan: Sendable {
 public extension FileOperations {
     /// Lists everything that would be deleted. Changes nothing.
     func planDeletion(of items: [FileItem]) -> DeletionPlan {
+        let items = Self.withoutNested(items)
         var plan = DeletionPlan()
         update {
             $0.phase = .preparing
@@ -35,6 +36,7 @@ public extension FileOperations {
                 if isCancelled { throw .cancelled }
                 let parent = try locate(item)
                 let listing = try Listing(of: item.name, in: parent, isCancelled: { isCancelled })
+                guard item.matches(listing.root) else { throw .changed }
                 guard !listing.isLocked else { throw .locked }
                 plan.items.append(.init(item: item, listing: listing))
             } catch {
@@ -66,78 +68,107 @@ public extension FileOperations {
 
     private func delete(_ item: FileItem, listing: Listing) throws(OperationError) {
         let parent = try locate(item)
+        // Renaming resets this time, so it has to be compared before the item is moved aside.
+        let current = try parent.info(of: item.name).st_ctimespec
+        guard current.tv_sec == listing.root.changed.tv_sec, current.tv_nsec == listing.root.changed.tv_nsec
+        else { throw .changed }
         hook?(.checked, item.path)
 
         // 1. Move it aside into a private folder next to it. This is a single atomic step, so
         //    from here on nothing can be swapped in under the item's old name.
         let id = UUID()
-        let aside = Journal.Entry.deletingPrefix + id.uuidString
+        let aside = Journal.Entry.folderName(.deleting, id)
         guard mkdirat(parent.raw, aside, 0o700) == 0 else { throw .from(errno: errno) }
         let staging: Descriptor
-        do {
+        do throws(OperationError) {
             staging = try parent.folder(aside)
-            try journal.add(Journal.Entry(
-                id: id, purpose: .deleting, folder: item.parent + "/" + aside, folderID: staging.info().st_ino,
-                fileSystem: item.fileSystem, original: item.path, date: .now,
-            ))
+            try journal.add(Journal.Entry(purpose: .deleting, id: id, folder: staging, itemName: item.name))
         } catch {
             unlinkat(parent.raw, aside, AT_REMOVEDIR)
             throw error
         }
-        func finish() {
-            // Fails if anything is still inside, and then the note must stay too.
-            if unlinkat(parent.raw, aside, AT_REMOVEDIR) == 0 { journal.remove(id) }
+        /// Only works while the folder is empty. Otherwise the note has to stay as well.
+        func finish() -> Bool {
+            guard unlinkat(parent.raw, aside, AT_REMOVEDIR) == 0 else { return false }
+            journal.remove(id)
+            return true
         }
+        let asidePath = item.parent + "/" + aside
         guard renameatx_np(parent.raw, item.name, staging.raw, item.name, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
-            finish()
+            _ = finish()
             throw .from(errno: code)
         }
         hook?(.setAside, item.path)
 
         /// 2. Make sure it's what was scanned, with exactly the contents the user confirmed.
         func putBack(_ reason: OperationError) throws(OperationError) -> Never {
-            guard renameatx_np(staging.raw, item.name, parent.raw, item.name, UInt32(RENAME_EXCL)) == 0 else {
-                throw .leftAside(item.parent + "/" + aside + "/" + item.name)
-            }
-            finish()
+            guard renameatx_np(staging.raw, item.name, parent.raw, item.name, UInt32(RENAME_EXCL)) == 0, finish()
+            else { throw .leftAside(asidePath) }
             throw reason
         }
         do throws(OperationError) {
             let now = try Listing(of: item.name, in: staging)
-            guard now.root.matches(listing.root, compareChanged: false) else { throw .changed }
+            guard item.matches(now.root), now.root.matches(listing.root, compareChanged: false) else { throw .changed }
         } catch {
             try putBack(error)
         }
         if isCancelled { try putBack(.cancelled) }
         hook?(.verifiedAside, item.path)
 
-        // 3. Remove what's on the list, and nothing else. A program that already had one of these
-        //    files open can still write to it at this point; nothing can prevent that.
-        let kept = remove(listing.root, from: staging)
+        // 3. Remove what's on the list, and nothing else. Each file first goes into a folder no
+        //    other program has open, is checked there, and only then deleted. A program that
+        //    already had one of these files open can still write to it; nothing can prevent that.
+        let binName = UUID().uuidString
+        guard mkdirat(staging.raw, binName, 0o700) == 0 else { try putBack(.from(errno: errno)) }
+        var kept = 0
+        do throws(OperationError) {
+            let bin = try staging.folder(binName)
+            kept = try remove(listing.root, from: staging, bin: bin, device: staging.info().st_dev)
+        } catch {
+            kept = listing.itemCount
+        }
+        let isBinEmpty = unlinkat(staging.raw, binName, AT_REMOVEDIR) == 0
+        guard isBinEmpty else { throw .leftAside(asidePath) }
         if kept > 0 { try putBack(.partlyDeleted(remaining: kept)) }
-        finish()
+        guard finish() else { throw .leftAside(asidePath) }
     }
 
     /// Returns how many items had to be left.
-    private func remove(_ entry: Listing.Entry, from folder: Descriptor) -> Int {
-        guard let info = try? folder.info(of: entry.name) else { return 0 }
-        guard entry.isSameItem(as: info) else { return 1 }
+    private func remove(
+        _ entry: Listing.Entry, from folder: Descriptor, bin: Descriptor, device: dev_t
+    ) throws(OperationError) -> Int {
         if entry.isFolder {
-            guard let inside = try? folder.folder(entry.name), (try? inside.info().st_ino) == entry.fileID
+            let info: stat
+            do throws(OperationError) {
+                info = try folder.info(of: entry.name)
+            } catch {
+                return error == .missing ? 0 : 1
+            }
+            guard entry.isSameItem(as: info), info.st_dev == device,
+                  let inside = try? folder.folder(entry.name), let opened = try? inside.info(),
+                  opened.st_ino == entry.fileID, opened.st_dev == device
             else { return 1 }
             var kept = 0
             for child in entry.children {
-                kept += remove(child, from: inside)
+                kept += try remove(child, from: inside, bin: bin, device: device)
             }
             if kept > 0 { return kept + 1 }
             // Refuses when something new has appeared inside.
             guard unlinkat(folder.raw, entry.name, AT_REMOVEDIR) == 0 else { return 1 }
         } else {
-            guard info.st_size == entry.size, info.st_mtimespec.tv_sec == entry.modified.tv_sec,
-                  info.st_mtimespec.tv_nsec == entry.modified.tv_nsec,
-                  unlinkat(folder.raw, entry.name, 0) == 0
-            else { return 1 }
+            let name = "item"
+            guard renameatx_np(folder.raw, entry.name, bin.raw, name, UInt32(RENAME_EXCL)) == 0 else {
+                return errno == ENOENT ? 0 : 1
+            }
+            guard let info = try? bin.info(of: name), entry.isSameItem(as: info), info.st_dev == device,
+                  info.st_size == entry.size, info.st_mtimespec.tv_sec == entry.modified.tv_sec,
+                  info.st_mtimespec.tv_nsec == entry.modified.tv_nsec, unlinkat(bin.raw, name, 0) == 0
+            else {
+                // Not what was confirmed, or it can't be deleted. Back it goes.
+                try rename(name, from: bin, to: folder, as: entry.name)
+                return 1
+            }
         }
         update { $0.itemsDone += 1 }
         return 0
@@ -146,41 +177,45 @@ public extension FileOperations {
     // MARK: Interrupted work
 
     /// Puts an item back that was set aside for deletion when the app stopped.
-    func putBack(_ entry: Journal.Entry) throws(OperationError) {
-        guard entry.purpose == .deleting, entry.isOurs else { throw .missing }
-        if let refusal = policy.refusal(forDestination: (entry.original as NSString).deletingLastPathComponent) {
-            throw .refused(refusal)
-        }
-        let staging = try Descriptor.folder(entry.folder)
-        let parent = try Descriptor.folder((entry.folder as NSString).deletingLastPathComponent)
+    func putBack(_ work: Journal.Unfinished) throws(OperationError) {
+        guard work.entry.purpose == .deleting else { throw .missing }
+        if let refusal = policy.refusal(forDestination: work.parent) { throw .refused(refusal) }
+        let staging = try work.open()
+        let parent = try Descriptor.folder(work.parent)
         for name in try staging.names() {
-            try rename(name, from: staging, to: parent)
+            // Files that were in the middle of being deleted lost their name.
+            let isBin = UUID(uuidString: name) != nil
+            if isBin, unlinkat(staging.raw, name, AT_REMOVEDIR) == 0 { continue }
+            try rename(name, from: staging, to: parent, as: isBin ? work.entry.itemName + " (recovered)" : name)
         }
-        guard unlinkat(parent.raw, (entry.folder as NSString).lastPathComponent, AT_REMOVEDIR) == 0
-        else { throw .from(errno: errno) }
-        journal.remove(entry.id)
+        guard unlinkat(parent.raw, work.folderName, AT_REMOVEDIR) == 0 else { throw .from(errno: errno) }
+        journal.remove(work.id)
     }
 
-    /// Removes an unfinished copy. The original was never touched.
-    func discardUnfinishedCopy(_ entry: Journal.Entry) throws(OperationError) {
-        guard entry.purpose == .copying, entry.isOurs else { throw .missing }
-        if let refusal = policy.refusal(forDestination: (entry.folder as NSString).deletingLastPathComponent) {
-            throw .refused(refusal)
-        }
-        let parent = try Descriptor.folder((entry.folder as NSString).deletingLastPathComponent)
-        try removeOwnFolder((entry.folder as NSString).lastPathComponent, in: parent)
-        journal.remove(entry.id)
+    /// Puts an unfinished copy in the Trash. The original was never touched.
+    func discardUnfinishedCopy(_ work: Journal.Unfinished) throws(OperationError) {
+        guard work.entry.purpose == .copying else { throw .missing }
+        if let refusal = policy.refusal(forDestination: work.parent) { throw .refused(refusal) }
+        let folder = try work.open()
+        let item = try FileItem(
+            path: work.folder, fileSystem: folder.fileSystem(), fileID: work.entry.folderID, kind: .directory
+        )
+        _ = try putInTrash(item, in: Descriptor.folder(work.parent))
+        journal.remove(work.id)
     }
 }
 
 extension FileOperations {
     /// Moves without ever replacing anything, adding a number to the name if it's taken.
     @discardableResult
-    func rename(_ name: String, from source: Descriptor, to target: Descriptor) throws(OperationError) -> String {
-        let base = (name as NSString).deletingPathExtension
-        let suffix = (name as NSString).pathExtension
+    func rename(
+        _ name: String, from source: Descriptor, to target: Descriptor, as wanted: String? = nil
+    ) throws(OperationError) -> String {
+        let wanted = wanted ?? name
+        let base = (wanted as NSString).deletingPathExtension
+        let suffix = (wanted as NSString).pathExtension
         for attempt in 1 ... 10000 {
-            let candidate = attempt == 1 ? name : base + " \(attempt)" + (suffix.isEmpty ? "" : "." + suffix)
+            let candidate = attempt == 1 ? wanted : base + " \(attempt)" + (suffix.isEmpty ? "" : "." + suffix)
             if renameatx_np(source.raw, name, target.raw, candidate, UInt32(RENAME_EXCL)) == 0 { return candidate }
             switch errno {
             case EEXIST, ENOTEMPTY: continue
@@ -192,9 +227,11 @@ extension FileOperations {
         throw .unsupported("There are too many items with the same name in the destination.")
     }
 
-    /// For drives without an exclusive rename: claim the name with an empty item of our own first.
+    /// For drives without an exclusive rename, such as exFAT: claim the name with an empty item of
+    /// our own first. Another program would have to replace that empty file in the instant between
+    /// the last two calls for anything to be overwritten.
     private func renameOverPlaceholder(
-        _ name: String, from source: Descriptor, to target: Descriptor, as candidate: String,
+        _ name: String, from source: Descriptor, to target: Descriptor, as candidate: String
     ) throws(OperationError) -> Bool {
         let isFolder = try source.info(of: name).st_mode & S_IFMT == S_IFDIR
         if isFolder {
@@ -210,34 +247,36 @@ extension FileOperations {
             }
             close(made)
         }
-        // Replacing a folder only works while it's empty, so this can't destroy anything.
+        func isStillOurs() -> Bool {
+            guard let info = try? target.info(of: candidate) else { return false }
+            return isFolder ? info.st_mode & S_IFMT == S_IFDIR : info.st_mode & S_IFMT == S_IFREG && info.st_size == 0
+        }
+        guard isStillOurs() else { return false }
+        // Replacing a folder only works while it's empty.
         guard renameat(source.raw, name, target.raw, candidate) == 0 else {
             let code = errno
-            unlinkat(target.raw, candidate, isFolder ? AT_REMOVEDIR : 0)
+            if isStillOurs() { unlinkat(target.raw, candidate, isFolder ? AT_REMOVEDIR : 0) }
             throw .from(errno: code)
         }
         return true
     }
 
-    /// Deletes a folder this app created and filled itself.
-    func removeOwnFolder(_ name: String, in parent: Descriptor) throws(OperationError) {
-        precondition(name.hasPrefix(Journal.Entry.copyingPrefix))
-        try removeOwnContents(name, in: parent)
-    }
-
-    private func removeOwnContents(_ name: String, in parent: Descriptor) throws(OperationError) {
-        let info = try parent.info(of: name)
-        if info.st_mode & S_IFMT == S_IFDIR {
-            let folder = try parent.folder(name)
-            guard try folder.info().st_dev == parent.info().st_dev else { throw .refused(.containsDrive) }
-            // Copied permissions may not allow changes; this copy is ours to change.
-            fchmod(folder.raw, 0o700)
-            for child in try folder.names() {
-                try removeOwnContents(child, in: folder)
-            }
-            guard unlinkat(parent.raw, name, AT_REMOVEDIR) == 0 else { throw .from(errno: errno) }
-        } else {
-            guard unlinkat(parent.raw, name, 0) == 0 || errno == ENOENT else { throw .from(errno: errno) }
+    /// Deletes what a failed copy created, and leaves anything else that turned up.
+    func removeCopy(of entry: Listing.Entry, in folder: Descriptor, device: dev_t) {
+        guard let info = try? folder.info(of: entry.name), info.st_mode & S_IFMT == entry.type, info.st_dev == device
+        else { return }
+        guard entry.isFolder else {
+            unlinkat(folder.raw, entry.name, 0)
+            unlinkat(folder.raw, "._" + entry.name, 0)
+            return
         }
+        if let inside = try? folder.folder(entry.name) {
+            fchmod(inside.raw, 0o700) // Copied permissions may not allow changes.
+            for child in entry.children {
+                removeCopy(of: child, in: inside, device: device)
+            }
+        }
+        unlinkat(folder.raw, entry.name, AT_REMOVEDIR)
+        unlinkat(folder.raw, "._" + entry.name, 0)
     }
 }

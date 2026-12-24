@@ -40,12 +40,12 @@ func withTemporaryFolder<T>(_ body: (URL) throws -> T) throws -> T {
 
 func item(
     _ name: String, _ size: Int64 = 0, folder: Bool = false, id: UInt64 = 0, links: UInt32 = 1,
-    clones: UInt32 = 0, cloneID: UInt64 = 0, privateSize: Int64? = nil, modified: UInt32 = 1000,
+    clones: UInt32 = 0, cloneID: UInt64 = 0, privateSize: Int64? = nil, modified: UInt32 = 1000
 ) -> (String, FileTree.NewItem) {
     (name, FileTree.NewItem(
         kind: folder ? .directory : .file, flags: folder ? [] : .hasPrivateSize,
         logicalSize: size, allocatedSize: size, privateSize: privateSize ?? size, fileID: id,
-        modified: modified, linkCount: links, cloneCount: clones, cloneID: cloneID,
+        modified: modified, linkCount: links, cloneCount: clones, cloneID: cloneID
     ))
 }
 

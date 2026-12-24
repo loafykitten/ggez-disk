@@ -23,10 +23,17 @@ private struct SunburstCanvas: View, Animatable {
         set { progress = newValue }
     }
 
+    private var scale: Double {
+        guard let zoom else { return SunburstGeometry.scale(depth: layout.depth) }
+        let old = zoom.isZoomingIn ? zoom.outer : zoom.inner, new = zoom.isZoomingIn ? zoom.inner : zoom.outer
+        let from = SunburstGeometry.scale(depth: old.depth), to = SunburstGeometry.scale(depth: new.depth)
+        return from + (to - from) * progress
+    }
+
     var body: some View {
         Canvas(rendersAsynchronously: false) { context, size in
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let radius = min(size.width, size.height) / 2
+            let radius = min(size.width, size.height) / 2 * scale
             guard let zoom else {
                 for segment in layout.segments {
                     draw(
@@ -36,7 +43,7 @@ private struct SunburstCanvas: View, Animatable {
                         radius: radius,
                         start: segment.start,
                         end: segment.end,
-                        ring: Double(segment.ring),
+                        ring: Double(segment.ring)
                     )
                 }
                 return
@@ -57,7 +64,7 @@ private struct SunburstCanvas: View, Animatable {
                     radius: radius,
                     start: place(segment.start),
                     end: place(segment.end),
-                    ring: Double(segment.ring) - depth,
+                    ring: Double(segment.ring) - depth
                 )
             }
             context.opacity = amount
@@ -70,7 +77,7 @@ private struct SunburstCanvas: View, Animatable {
                     radius: radius,
                     start: place(anchor.start + segment.start * span),
                     end: place(anchor.start + segment.end * span),
-                    ring: Double(segment.ring + anchor.ring) - depth,
+                    ring: Double(segment.ring + anchor.ring) - depth
                 )
             }
         }
@@ -78,7 +85,7 @@ private struct SunburstCanvas: View, Animatable {
 
     private func draw(
         _ segment: SunburstLayout.Segment, in context: inout GraphicsContext, center: CGPoint, radius: Double,
-        start: Double, end: Double, ring: Double,
+        start: Double, end: Double, ring: Double
     ) {
         guard end - start > 0.0001, ring > 0, ring < Double(SunburstLayout.maximumRings) + 1 else { return }
         let color = switch segment.style {
@@ -87,7 +94,7 @@ private struct SunburstCanvas: View, Animatable {
         default: palette.fill(branch: segment.branch, ring: segment.ring, order: segment.order)
         }
         let inner = radius * SunburstGeometry.radius(ring - 1)
-        let outer = min(radius, radius * SunburstGeometry.radius(ring))
+        let outer = radius * min(1, SunburstGeometry.radius(ring))
         context.fill(.slice(center: center, inner: inner, outer: outer, start: start, end: end), with: .color(color))
     }
 }
@@ -112,7 +119,7 @@ extension Path {
             radius: outer,
             startAngle: angle(start + pad(outer)),
             endAngle: angle(end - pad(outer)),
-            clockwise: false,
+            clockwise: false
         )
         if isFull { path.closeSubpath() }
         let innerStart = angle(end - pad(inner)), innerEnd = angle(start + pad(inner))
@@ -150,6 +157,10 @@ struct SunburstView: View {
         snapshot.tree
     }
 
+    private var scale: Double {
+        SunburstGeometry.scale(depth: layout.depth)
+    }
+
     var body: some View {
         let palette = Palette(colorScheme)
         GeometryReader { proxy in
@@ -157,7 +168,8 @@ struct SunburstView: View {
             ZStack {
                 SunburstCanvas(layout: layout, zoom: zoom, progress: progress, palette: palette)
                 if zoom == nil { highlight }
-                centerLabel(radius: side / 2 * SunburstGeometry.center)
+                centerLabel(radius: side / 2 * SunburstGeometry.center * scale)
+                    .animation(.smooth(duration: 0.42), value: scale)
             }
             .frame(width: side, height: side)
             .contentShape(Circle())
@@ -197,11 +209,11 @@ struct SunburstView: View {
         if let segment = highlightedSegment {
             Canvas { context, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = min(size.width, size.height) / 2
+                let radius = min(size.width, size.height) / 2 * scale
                 let path = Path.slice(
                     center: center, inner: radius * SunburstGeometry.radius(Double(segment.ring - 1)),
                     outer: radius * SunburstGeometry.radius(Double(segment.ring)), start: segment.start,
-                    end: segment.end,
+                    end: segment.end
                 )
                 context.fill(path, with: .color(.white.opacity(0.28)))
                 context.stroke(path, with: .color(.primary.opacity(0.75)), lineWidth: 1.5)
@@ -243,7 +255,7 @@ struct SunburstView: View {
         .background {
             Circle().fill(.primary.opacity(isOverCenter && canGoUp ? 0.07 : 0)).frame(
                 width: radius * 1.9,
-                height: radius * 1.9,
+                height: radius * 1.9
             )
         }
         .allowsHitTesting(false)
@@ -259,7 +271,8 @@ struct SunburstView: View {
 
     private func segment(at point: CGPoint, side: Double) -> (hit: SunburstGeometry.Hit, SunburstLayout.Segment?) {
         let hit = SunburstGeometry.hit(
-            x: point.x - side / 2, y: point.y - side / 2, chartRadius: side / 2, rings: SunburstLayout.maximumRings,
+            x: point.x - side / 2, y: point.y - side / 2, chartRadius: side / 2 * scale,
+            rings: SunburstLayout.maximumRings
         )
         if case let .ring(ring, fraction) = hit { return (hit, layout.segment(ring: ring, fraction: fraction)) }
         return (hit, nil)
