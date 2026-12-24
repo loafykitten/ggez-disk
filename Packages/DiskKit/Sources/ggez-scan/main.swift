@@ -40,13 +40,13 @@ func footprint() -> UInt64 {
 for _ in 0 ..< repeats {
     do {
         let volume = Volume.mounted().first { $0.mountPath == path }
-        let scanner: DiskScanner = if let volume, workers == nil {
-            try VolumeScan.scanner(for: volume)
+        let scanner: DiskScanner = if let volume {
+            try VolumeScan.scanner(for: volume, workers: workers)
         } else {
             try DiskScanner(path: path, workers: workers ?? 6)
         }
         var result = scanner.runBlocking()
-        if let volume, workers == nil { VolumeScan.account(for: volume, in: &result.tree) }
+        if let volume { VolumeScan.account(for: volume, in: &result.tree) }
         let tree = result.tree
         let estimate = tree.estimateFreed(removing: tree.children(FileTree.root).filter { tree.kind($0) != .synthetic })
         let seconds = Double(result.duration.components.seconds)
@@ -58,6 +58,7 @@ for _ in 0 ..< repeats {
             "unaccounted": tree.unaccountedNode.map(tree.size) ?? 0,
             "volumeUsed": volume?.used ?? 0,
             "freesAtLeast": estimate.atLeast, "freesAtMost": estimate.atMost,
+            "freesApproximate": estimate.isApproximate,
             "footprintMB": Int(footprint() / 1_000_000),
         ]
         if json {

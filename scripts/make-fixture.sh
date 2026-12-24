@@ -7,27 +7,38 @@ cd "$(dirname "$0")/.."
 DIR="$PWD/.build/fixtures"
 NAMES=(GGEZTest GGEZDest GGEZExfat GGEZHfs GGEZTiny GGEZNested)
 
-# Devices backed by our own image files, matched by image path rather than volume name.
-our_devices() {
-  hdiutil info -plist | plutil -convert json -o - - |
-    jq -r --arg dir "$DIR/" '.images[] | select(."image-path" | startswith($dir))
-      | [."system-entities"[]."dev-entry"] | sort | .[0]'
+# Prints the device of one of our image files, if attached. Matched by exact image path.
+device_of() {
+  local info
+  info=$(hdiutil info -plist | plutil -convert json -o - -) || return 1
+  jq -r --arg image "$DIR/$1.sparseimage" '[.images[] | select(."image-path" == $image)
+      | [."system-entities"[]."dev-entry"] | sort | .[0]] | .[0] // ""' <<<"$info"
 }
 
 down() {
-  local pass device
-  for pass in 1 2 3; do # The nested image has to go before the one holding it.
-    for device in $(our_devices); do
-      hdiutil detach "$device" -quiet 2>/dev/null || { ((pass < 3)) || hdiutil detach "$device" -force; }
-    done
+  local name device
+  # The nested image has to go before the one holding it.
+  for name in GGEZNested GGEZTest GGEZDest GGEZExfat GGEZHfs GGEZTiny; do
+    device=$(device_of "$name") || { echo "error: can't list disk images" >&2; exit 1; }
+    [[ -n "$device" ]] || continue
+    hdiutil detach "$device" -quiet 2>/dev/null || hdiutil detach "$device" -force -quiet
   done
-  [[ -z "$(our_devices)" ]] || { echo "error: some test images are still mounted" >&2; exit 1; }
-  rm -rf "$DIR"
+  for name in "${NAMES[@]}"; do
+    device=$(device_of "$name") || { echo "error: can't list disk images" >&2; exit 1; }
+    [[ -z "$device" ]] || { echo "error: $name is still mounted" >&2; exit 1; }
+    rm -f "${DIR:?}/${name:?}.sparseimage"
+  done
+  rm -f "${DIR:?}/manifest.json"
+  [[ ! -d "$DIR" ]] || rmdir "$DIR" # Fails, on purpose, if anything unexpected is in there.
 }
 
-make() { # name size filesystem
+make() { # name size filesystem [mount point]
+  local mounted wanted="${4:-/Volumes/$1}"
   hdiutil create -quiet -size "$2" -fs "$3" -volname "$1" -type SPARSE "$DIR/$1.sparseimage"
-  hdiutil attach -quiet -owners on "$DIR/$1.sparseimage" "${@:4}"
+  mounted=$(hdiutil attach -plist -owners on "$DIR/$1.sparseimage" ${4:+-mountpoint "$4"} |
+    plutil -convert json -o - - | jq -r '[."system-entities"[]."mount-point" // empty] | .[0]')
+  # Another volume with this name could have appeared, putting ours somewhere else.
+  [[ "$mounted" == "$wanted" ]] || { echo "error: $1 was mounted at '$mounted', not '$wanted'" >&2; exit 1; }
 }
 
 up() {
@@ -45,7 +56,7 @@ up() {
   make GGEZHfs 600m HFS+
   make GGEZTiny 30m APFS
   python3 scripts/fill-fixture.py /Volumes/GGEZTest "$DIR/manifest.json"
-  make GGEZNested 50m APFS -mountpoint "/Volumes/GGEZTest/Mounted drive"
+  make GGEZNested 50m APFS "/Volumes/GGEZTest/Mounted drive"
   mkfile 5m "/Volumes/GGEZTest/Mounted drive/must not be counted.bin"
   sync
   echo "ready: /Volumes/GGEZTest (manifest in $DIR/manifest.json)"

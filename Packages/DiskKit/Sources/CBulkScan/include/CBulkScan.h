@@ -62,7 +62,8 @@ int ggez_read_batch(int fd, void *buffer, size_t size);
 int ggez_decode_batch(const void *buffer, size_t size, int count, ggez_entry *out);
 
 /// Slower path for file systems without getattrlistbulk. Calls back per entry.
-typedef void (*ggez_entry_callback)(const ggez_entry *entry, void *context);
+/// Return false from the callback to stop; the result is then -1 with ECANCELED.
+typedef bool (*ggez_entry_callback)(const ggez_entry *entry, void *context);
 int ggez_read_fallback(int fd, ggez_entry_callback callback, void *context);
 
 typedef struct {

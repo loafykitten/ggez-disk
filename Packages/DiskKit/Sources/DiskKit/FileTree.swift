@@ -62,12 +62,14 @@ public struct FileTree: Sendable {
 
     var names: ContiguousArray<UInt8> = []
 
-    /// Only for items with hardlinks or full clones. Sorted by node, because items are only appended.
+    /// Which data each file holds. Kept for every file, because an ordinary one can gain a clone later.
+    var cloneIDs: ContiguousArray<UInt64> = []
+
+    /// Only for items with hardlinks or full clones. Always sorted by node.
     struct SharedStorage {
         var node: NodeID
         var linkCount: UInt32
         var cloneCount: UInt32
-        var cloneID: UInt64
     }
 
     var shared: ContiguousArray<SharedStorage> = []
@@ -291,12 +293,13 @@ public struct FileTree: Sendable {
         privateSizes.append(item.privateSize)
         fileIDs.append(item.fileID)
         modified.append(item.modified)
+        cloneIDs.append(item.cloneID)
         totals.append(item.kind == .directory ? 0 : item.allocatedSize)
         itemCounts.append(0)
         newest.append(item.modified)
         if item.linkCount > 1 || item.cloneCount > 1 {
             shared.append(SharedStorage(
-                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount, cloneID: item.cloneID,
+                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount,
             ))
         }
     }
@@ -327,16 +330,63 @@ public struct FileTree: Sendable {
 
     // MARK: Changing
 
-    /// Takes items out of the tree after they were trashed, deleted or moved away.
-    public mutating func remove(_ nodes: some Sequence<NodeID>) {
-        for node in nodes where node != Self.root {
+    /// Takes items out of the tree after they were trashed, moved away or deleted.
+    ///
+    /// `released` means the files are really gone. Files in the Trash still hold on to storage
+    /// they share, so what the remaining copies would free doesn't change.
+    public mutating func remove(_ nodes: some Sequence<NodeID>, released: Bool) {
+        var gone: [NodeID] = []
+        for node in withoutNested(nodes) where node != Self.root {
+            if released {
+                forEachItem(in: node) { gone.append($0) }
+            }
             flags[Int(node)].insert(.removed)
         }
+        if !gone.isEmpty { forgetShares(of: gone) }
         refresh()
     }
 
-    /// Replaces the contents of `folder` with a newer scan of it.
-    public mutating func graft(_ subtree: FileTree, at folder: NodeID) {
+    private mutating func forgetShares(of gone: [NodeID]) {
+        var links: [UInt64: UInt32] = [:]
+        for node in gone {
+            if let info = sharedStorage(node), info.linkCount > 1 { links[fileIDs[Int(node)], default: 0] += 1 }
+        }
+        var clones: [UInt64: UInt32] = [:]
+        var seen: Set<UInt64> = []
+        for node in gone {
+            guard let info = sharedStorage(node), info.cloneCount > 1, seen.insert(fileIDs[Int(node)]).inserted
+            else { continue }
+            // Clones are counted per file, so one goes only when its last link does.
+            if info.linkCount <= links[fileIDs[Int(node)]] ?? 1 { clones[cloneIDs[Int(node)], default: 0] += 1 }
+        }
+        for index in shared.indices {
+            let node = Int(shared[index].node)
+            if shared[index].linkCount > 1, let count = links[fileIDs[node]] {
+                shared[index].linkCount = max(1, shared[index].linkCount - min(count, shared[index].linkCount))
+            }
+            if shared[index].cloneCount > 1, let count = clones[cloneIDs[node]] {
+                shared[index].cloneCount = max(1, shared[index].cloneCount - min(count, shared[index].cloneCount))
+                // Its private size has grown by an amount only a rescan can tell.
+                if shared[index].cloneCount == 1 { flags[node].remove(.hasPrivateSize) }
+            }
+        }
+    }
+
+    public enum GraftError: Error {
+        /// The folder was removed, replaced, or isn't the one that was rescanned.
+        case mismatch
+        case tooLarge
+    }
+
+    /// Replaces the contents of `folder` with a newer scan of the same folder.
+    public mutating func graft(_ subtree: FileTree, at folder: NodeID) throws(GraftError) {
+        guard isDirectory(folder), !isRemoved(folder), subtree.rootPath == path(folder),
+              subtree.fileSystem == fileSystem, subtree.fileIDs[0] == fileIDs[Int(folder)]
+        else { throw .mismatch }
+        guard subtree.count - 1 <= DiskScanner.maximumItems - count,
+              canStore(names: subtree.names.count)
+        else { throw .tooLarge }
+
         for child in childRange(folder) {
             flags[Int(child)].insert(.removed)
         }
@@ -347,7 +397,6 @@ public struct FileTree: Sendable {
         firstChildren[Int(folder)] = subtree.childCounts[0] == 0 ? 0 : subtree.firstChildren[0] + offset
         childCounts[Int(folder)] = subtree.childCounts[0]
         flags[Int(folder)] = subtree.flags[0]
-        fileIDs[Int(folder)] = subtree.fileIDs[0]
 
         parents.append(contentsOf: subtree.parents[rest].map { $0 == 0 ? folder : $0 + offset })
         firstChildren.append(contentsOf: rest.map {
@@ -364,23 +413,63 @@ public struct FileTree: Sendable {
         privateSizes.append(contentsOf: subtree.privateSizes[rest])
         fileIDs.append(contentsOf: subtree.fileIDs[rest])
         modified.append(contentsOf: subtree.modified[rest])
+        cloneIDs.append(contentsOf: subtree.cloneIDs[rest])
         totals.append(contentsOf: subtree.totals[rest])
         itemCounts.append(contentsOf: subtree.itemCounts[rest])
         newest.append(contentsOf: subtree.newest[rest])
-        shared.append(contentsOf: subtree.shared.map {
-            var info = $0
-            info.node += offset
-            return info
-        })
+        let newer = subtree.shared.map { info in
+            SharedStorage(node: info.node + offset, linkCount: info.linkCount, cloneCount: info.cloneCount)
+        }
+        shared.append(contentsOf: newer)
+        spreadRemoval()
+        reconcileShares(with: newer)
         refresh()
+    }
+
+    /// Files outside a rescanned folder may have gained or lost copies inside it. The newer counts win.
+    private mutating func reconcileShares(with newer: [SharedStorage]) {
+        guard !newer.isEmpty else { return }
+        var links: [UInt64: UInt32] = [:]
+        var clones: [UInt64: UInt32] = [:]
+        for info in newer {
+            if info.linkCount > 1 { links[fileIDs[Int(info.node)]] = info.linkCount }
+            if info.cloneCount > 1 { clones[cloneIDs[Int(info.node)]] = info.cloneCount }
+        }
+        let isNew = Set(newer.map(\.node))
+        var known: [NodeID: SharedStorage] = [:]
+        for info in shared {
+            known[info.node] = info
+        }
+        for index in 0 ..< count where kinds[index] == .file && !flags[index].contains(.removed) {
+            let node = NodeID(index)
+            let linkCount = links[fileIDs[index]]
+            let cloneCount = cloneIDs[index] == 0 ? nil : clones[cloneIDs[index]]
+            guard linkCount != nil || cloneCount != nil, !isNew.contains(node) else { continue }
+            var info = known[node] ?? SharedStorage(node: node, linkCount: 1, cloneCount: 0)
+            if let linkCount { info.linkCount = linkCount }
+            if let cloneCount {
+                info.cloneCount = cloneCount
+                privateSizes[index] = 0 // Fully shared now, so nothing is certain to come back.
+            }
+            known[node] = info
+        }
+        shared = ContiguousArray(known.values.sorted { $0.node < $1.node })
+    }
+
+    func canStore(names more: Int) -> Bool {
+        names.count + more < Int(UInt32.max)
+    }
+
+    /// Parents come before children, so one forward pass spreads removal downwards.
+    private mutating func spreadRemoval() {
+        for index in 1 ..< max(1, count) where flags[Int(parents[index])].contains(.removed) {
+            flags[index].insert(.removed)
+        }
     }
 
     /// Recomputes everything derived: removed subtrees, owners of shared storage, and folder totals.
     mutating func refresh() {
-        // Parents come before children, so one forward pass spreads removal downwards.
-        for index in 1 ..< max(1, count) where flags[Int(parents[index])].contains(.removed) {
-            flags[index].insert(.removed)
-        }
+        spreadRemoval()
         chooseOwners()
         for index in 0 ..< count {
             let own = kinds[index] == .directory || flags[index].contains(.sharedCopy) ? 0 : allocatedSizes[index]
@@ -416,7 +505,8 @@ public struct FileTree: Sendable {
 
     func shareKey(_ info: SharedStorage) -> ShareKey {
         // Hardlinks to a cloned file have its clone ID too, so clone groups cover both.
-        info.cloneCount > 1 && info.cloneID != 0 ? .clone(info.cloneID) : .link(fileIDs[Int(info.node)])
+        info.cloneCount > 1 && cloneIDs[Int(info.node)] != 0
+            ? .clone(cloneIDs[Int(info.node)]) : .link(fileIDs[Int(info.node)])
     }
 
     /// Picks which entry of each shared group is counted: the one with the smallest path, so that
@@ -459,7 +549,10 @@ public struct FileTree: Sendable {
             left = parents[Int(left)]
             right = parents[Int(right)]
         }
-        return nameBytes(left).lexicographicallyPrecedes(nameBytes(right))
+        // A folder's name is followed by "/" in the full path, which sorts after characters like "-".
+        let slash = [UInt8(ascii: "/")]
+        return (nameBytes(left) + (left == a ? [] : slash))
+            .lexicographicallyPrecedes(nameBytes(right) + (right == b ? [] : slash))
     }
 
     public func depth(_ node: NodeID) -> Int {

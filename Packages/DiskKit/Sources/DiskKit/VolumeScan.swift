@@ -5,10 +5,11 @@ public enum VolumeScan {
     public static let systemName = "macOS"
     public static let unaccountedName = "Not accounted for"
 
-    public static func scanner(for volume: Volume) throws(ScanError) -> DiskScanner {
+    public static func scanner(for volume: Volume, workers: Int? = nil) throws(ScanError) -> DiskScanner {
         let names = volume.kind == .startup ? [systemName, unaccountedName] : [unaccountedName]
         return try DiskScanner(
-            path: volume.scanPath, workers: volume.suggestedWorkers, synthetic: names.map { .init(name: $0) },
+            path: volume.scanPath, workers: workers ?? volume.suggestedWorkers,
+            synthetic: names.map { .init(name: $0) },
         )
     }
 

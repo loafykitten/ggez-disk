@@ -3,3 +3,4 @@
 --wraparguments before-first
 --wrapcollections before-first
 --exclude .build,Packages/DiskKit/.build
+--disable swiftTestingTestCaseNames

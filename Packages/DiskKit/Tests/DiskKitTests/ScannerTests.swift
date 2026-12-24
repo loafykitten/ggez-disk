@@ -71,6 +71,7 @@ struct DecoderTests {
                 ggez_read_fallback(descriptor, { entry, context in
                     let name = String(cString: entry!.pointee.name)
                     context!.assumingMemoryBound(to: [String: Int64].self).pointee[name] = entry!.pointee.logical_size
+                    return true
                 }, $0)
             }
             #expect(result == 0)

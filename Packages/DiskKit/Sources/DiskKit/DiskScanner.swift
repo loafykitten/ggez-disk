@@ -33,6 +33,8 @@ public struct ScanResult: Sendable {
 
 public enum ScanError: Error, Equatable {
     case cannotOpen(path: String, code: Int32)
+    /// macOS wouldn't promise to leave iCloud files alone, so scanning might download them.
+    case cannotPreventDownloads
 }
 
 /// Walks one volume or folder with several threads. Never follows links, never enters other
@@ -72,9 +74,10 @@ public final class DiskScanner: Sendable {
     private let state: Mutex<State>
     private let condition = NSCondition()
     private let cancelled = Atomic<Bool>(false)
+    private let started = Atomic<Bool>(false)
 
     public init(path: String, workers: Int = 6, synthetic: [SyntheticItem] = []) throws(ScanError) {
-        _ = ggez_disable_materialization()
+        guard ggez_disable_materialization() == 0 else { throw .cannotPreventDownloads }
         // Links in the starting path are the user's choice. After this, none are followed.
         guard let resolved = realpath(path, nil) else { throw .cannotOpen(path: path, code: errno) }
         defer { free(resolved) }
@@ -125,7 +128,9 @@ public final class DiskScanner: Sendable {
         }
     }
 
+    /// A scanner can only be used once.
     public func runBlocking() -> ScanResult {
+        precondition(!started.exchange(true, ordering: .relaxed), "a DiskScanner can only run once")
         let clock = ContinuousClock()
         let start = clock.now
         let group = DispatchGroup()
@@ -255,18 +260,29 @@ public final class DiskScanner: Sendable {
             for index in 0 ..< Int(count) {
                 add(entries[index], to: &listing)
             }
+            // `finish` turns this into a "too large" result before anything overflows.
+            if listing.batch.items.count > Self.maximumItems { return listing }
         }
         listing.problem = .unreadable // Cancelled part-way, so the listing isn't whole.
         return listing
     }
 
     private func listSlowly(_ descriptor: Int32, into listing: inout Listing) {
-        let result = withUnsafeMutablePointer(to: &listing) { pointer in
+        struct Context {
+            var listing: Listing
+            let scanner: DiskScanner
+        }
+        var context = Context(listing: listing, scanner: self)
+        let result = withUnsafeMutablePointer(to: &context) { pointer in
             ggez_read_fallback(descriptor, { entry, context in
-                guard let entry, let context else { return }
-                add(entry.pointee, to: &context.assumingMemoryBound(to: Listing.self).pointee)
+                guard let entry, let raw = context else { return false }
+                let context = raw.assumingMemoryBound(to: Context.self)
+                add(entry.pointee, to: &context.pointee.listing)
+                return !context.pointee.scanner.cancelled.load(ordering: .relaxed)
+                    && context.pointee.listing.batch.items.count <= DiskScanner.maximumItems
             }, pointer)
         }
+        listing = context.listing
         if result != 0 { listing.problem = .unreadable }
     }
 
@@ -308,7 +324,9 @@ public final class DiskScanner: Sendable {
             case nil: break
             }
             guard !batch.items.isEmpty else { return }
-            if state.tree.count + batch.items.count > Self.maximumItems {
+            if state.tree.count + batch.items.count > Self.maximumItems
+                || !state.tree.canStore(names: batch.names.count)
+            {
                 state.tooLarge = true
                 state.queue.removeAll()
                 state.tree.setFlag(.unreadable, on: folder.node)
@@ -321,7 +339,7 @@ public final class DiskScanner: Sendable {
             for (index, path) in zip(folders, paths) {
                 let node = first + NodeID(index)
                 state.queue.append(Folder(
-                    node: node, path: path, fileID: batch.items[index].fileID,
+                    node: node, path: path, fileID: batch.items[index].fileID == 0 ? nil : batch.items[index].fileID,
                     anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth,
                 ))
             }
@@ -355,7 +373,7 @@ private func add(_ entry: ggez_entry, to listing: inout Listing) {
         entry.valid & UInt32(value) != 0
     }
     if entry.error != 0 {
-        item.flags.insert(.unreadable)
+        listing.problem = .unreadable // The folder is listed, but not everything in it is known.
         return
     }
     switch entry.object_type {
@@ -370,16 +388,18 @@ private func add(_ entry: ggez_entry, to listing: inout Listing) {
     if item.kind == .directory {
         if has(GGEZ_HAS_MOUNTSTATUS), entry.mount_status != 0 { item.flags.insert(.mountPoint) }
     } else {
+        if item.kind == .file, !has(GGEZ_HAS_LOGICAL), !has(GGEZ_HAS_ALLOC) { listing.problem = .unreadable }
         item.logicalSize = max(0, entry.logical_size)
-        item.allocatedSize = max(0, entry.alloc_size)
-        item.linkCount = has(GGEZ_HAS_LINKCOUNT) ? entry.link_count : 1
+        item.allocatedSize = max(0, has(GGEZ_HAS_ALLOC) ? entry.alloc_size : entry.logical_size)
+        // Links can only be matched up by file ID.
+        item.linkCount = has(GGEZ_HAS_LINKCOUNT) && entry.file_id != 0 ? entry.link_count : 1
         if has(GGEZ_HAS_PRIVATE) {
             item.flags.insert(.hasPrivateSize)
             item.privateSize = min(max(0, entry.private_size), item.allocatedSize)
         }
         if entry.ext_flags & mayShareBlocks != 0 { item.flags.insert(.mayShareBlocks) }
         if has(GGEZ_HAS_CLONEREFS), has(GGEZ_HAS_CLONEID), item.kind == .file {
-            item.cloneCount = entry.clone_refs
+            item.cloneCount = entry.clone_id == 0 ? 0 : entry.clone_refs
             item.cloneID = entry.clone_id
         }
     }

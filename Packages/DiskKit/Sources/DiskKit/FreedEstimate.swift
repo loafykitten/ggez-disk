@@ -13,7 +13,7 @@ public struct FreedEstimate: Sendable, Equatable {
     public var shownSize: Int64 = 0
     public var hasOutsideLinks = false
     public var sharesStorage = false
-    /// The file system doesn't report private sizes, so `atLeast` is only a guess.
+    /// Some private sizes are unknown. They count as 0 in `atLeast`, so show "about `atMost`" instead.
     public var isApproximate = false
     public var hasUnreadable = false
 
@@ -53,13 +53,13 @@ public extension FileTree {
             let allocated = allocatedSizes[index]
             let known = flags[index].contains(.hasPrivateSize)
             if !known, allocated > 0 { result.isApproximate = true }
-            let least = known ? privateSizes[index] : allocated
-            if let info = sharedStorage(node), info.cloneCount > 1, info.cloneID != 0 {
-                var family = clones[info.cloneID] ?? (0, info.cloneCount, 0, 0)
+            let least = known ? privateSizes[index] : 0
+            if let info = sharedStorage(node), info.cloneCount > 1, cloneIDs[index] != 0 {
+                var family = clones[cloneIDs[index]] ?? (0, info.cloneCount, 0, 0)
                 family.found += 1
                 family.largest = max(family.largest, allocated)
                 family.privateSize += least
-                clones[info.cloneID] = family
+                clones[cloneIDs[index]] = family
                 result.sharesStorage = true
                 return
             }

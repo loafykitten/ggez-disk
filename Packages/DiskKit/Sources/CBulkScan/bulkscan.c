@@ -224,8 +224,11 @@ int ggez_read_fallback(int fd, ggez_entry_callback callback, void *context) {
                 e.valid |= GGEZ_HAS_LINKCOUNT | GGEZ_HAS_LOGICAL | GGEZ_HAS_ALLOC;
             }
         }
-        callback(&e, context);
         errno = 0;
+        if (!callback(&e, context)) {
+            errno = ECANCELED;
+            break;
+        }
     }
     int saved = errno;
     closedir(directory);

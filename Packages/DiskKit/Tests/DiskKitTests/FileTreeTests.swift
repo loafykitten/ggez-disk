@@ -4,10 +4,10 @@ import Testing
 
 struct FileTreeTests {
     /// /r/A/file and /r/B/file are the same 10-byte file. /r/C/own is ordinary.
-    private func linkedTree() -> FileTree {
+    static func linkedTree() -> FileTree {
         var tree = FileTree(rootPath: "/r")
         let first = tree.appendChildren(
-            [item("B", folder: true), item("A", folder: true), item("C", folder: true)], to: 0,
+            [item("B", folder: true), item("A", folder: true), item("C", folder: true, id: 3)], to: 0,
         )
         tree.appendChildren([item("file", 10, id: 7, links: 2)], to: first)
         tree.appendChildren([item("file", 10, id: 7, links: 2)], to: first + 1)
@@ -17,7 +17,7 @@ struct FileTreeTests {
     }
 
     @Test func `totals counts and dates`() {
-        let tree = linkedTree()
+        let tree = Self.linkedTree()
         #expect(tree.size(0) == 15)
         #expect(tree.itemCount(0) == 6)
         #expect(tree.lastModified(0) == Date(timeIntervalSince1970: 9000))
@@ -26,7 +26,7 @@ struct FileTreeTests {
     }
 
     @Test func `hardlink is counted once at the smallest path`() {
-        let tree = linkedTree()
+        let tree = Self.linkedTree()
         #expect(tree.size(tree.find("A")) == 10)
         #expect(tree.size(tree.find("B")) == 0)
         #expect(tree.flags(tree.find("B/file")).contains(.sharedCopy))
@@ -34,22 +34,22 @@ struct FileTreeTests {
     }
 
     @Test func `removing the owner moves the size to the remaining link`() {
-        var tree = linkedTree()
-        tree.remove([tree.find("A")])
+        var tree = Self.linkedTree()
+        tree.remove([tree.find("A")], released: false)
         #expect(tree.size(0) == 15)
         #expect(tree.size(tree.find("B")) == 10)
         #expect(tree.node(at: "/r/A") == nil)
         #expect(tree.itemCount(0) == 4)
     }
 
-    @Test func `graft replaces contents and keeps I ds`() {
-        var tree = linkedTree()
+    @Test func `graft replaces contents and keeps IDs`() throws {
+        var tree = Self.linkedTree()
         let folder = tree.find("C"), other = tree.find("B/file")
-        var newer = FileTree(rootPath: "/r/C")
+        var newer = FileTree(rootPath: "/r/C", rootFileID: 3)
         let sub = newer.appendChildren([item("deep", folder: true), item("new", 3)], to: 0)
         newer.appendChildren([item("x", 100), item("file", 10, id: 7, links: 3)], to: sub)
         newer.refresh()
-        tree.graft(newer, at: folder)
+        try tree.graft(newer, at: folder)
         #expect(tree.node(at: "/r/C") == folder)
         #expect(tree.node(at: "/r/C/own") == nil)
         #expect(tree.size(tree.find("C/deep/x")) == 100)
@@ -59,9 +59,9 @@ struct FileTreeTests {
         // A shared file that appears in the new part is still counted only once.
         #expect(tree.flags(tree.find("C/deep/file")).contains(.sharedCopy))
 
-        var empty = FileTree(rootPath: "/r/C")
+        var empty = FileTree(rootPath: "/r/C", rootFileID: 3)
         empty.refresh()
-        tree.graft(empty, at: folder)
+        try tree.graft(empty, at: folder)
         #expect(tree.size(0) == 10)
         #expect(tree.children(folder).isEmpty)
     }
@@ -81,7 +81,7 @@ struct FileTreeTests {
     // MARK: Freed space
 
     @Test func `nested selection counts once`() {
-        let tree = linkedTree()
+        let tree = Self.linkedTree()
         let estimate = tree.estimateFreed(removing: [tree.find("C"), tree.find("C/own"), tree.find("C")])
         #expect(estimate.atLeast == 5)
         #expect(estimate.itemCount == 2)
@@ -89,7 +89,7 @@ struct FileTreeTests {
     }
 
     @Test func `hardlink frees only when every link is selected`() {
-        let tree = linkedTree()
+        let tree = Self.linkedTree()
         let one = tree.estimateFreed(removing: [tree.find("A")])
         #expect(one.atMost == 0)
         #expect(one.hasOutsideLinks)
@@ -121,7 +121,8 @@ struct FileTreeTests {
         file.1.flags = []
         tree.appendChildren([file], to: 0)
         tree.refresh()
-        #expect(tree.estimateFreed(removing: [1]).isApproximate)
+        let estimate = tree.estimateFreed(removing: [1])
+        #expect(estimate.isApproximate && estimate.atLeast == 0 && estimate.atMost == 100)
     }
 
     @Test func `preview keeps folder totals`() {
