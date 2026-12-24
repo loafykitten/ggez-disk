@@ -327,9 +327,9 @@ struct DriveHealthTests {
         func history(_ destinations: Any) -> BackupState.History {
             DriveHealth.history(["Destinations": destinations])
         }
-        #expect(history([["SnapshotDates": dates]]) == .last(dates[1]))
+        #expect(history([["SnapshotDates": dates]]) == .last(dates[1], isComplete: true))
         #expect(history([["SnapshotDates": [Date]()]]) == .noneYet)
-        #expect(history([["SnapshotDates": dates], ["Other": 1]]) == .last(dates[1]))
+        #expect(history([["SnapshotDates": dates], ["SnapshotDates": "odd"]]) == .last(dates[1], isComplete: false))
         for odd: Any in [[["SnapshotDates": "odd"]], [[String: Any]()], "odd", [[String: Any]]()] {
             #expect(history(odd) == .unclear)
         }

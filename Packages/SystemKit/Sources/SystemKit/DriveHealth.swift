@@ -93,7 +93,8 @@ public struct BackupState: Sendable, Hashable {
     public var history: History
 
     public enum History: Sendable, Hashable {
-        case last(Date)
+        /// `isComplete`: every destination was understood. Otherwise there may be a later one.
+        case last(Date, isComplete: Bool)
         case noneYet
         /// Reading it needs Full Disk Access.
         case noAccess
@@ -241,8 +242,13 @@ public enum DriveHealth {
         let names = (info["Destinations"] as? [[String: Any]])?
             .map { $0["Name"] as? String ?? "a drive without a name" } ?? []
         let notes = "/Library/Preferences/com.apple.TimeMachine.plist"
-        guard let data = FileManager.default.contents(atPath: notes) else {
-            return BackupState(destinations: names, history: access(notes, R_OK) == 0 ? .unclear : .noAccess)
+        let data: Data
+        do {
+            data = try Data(contentsOf: URL(filePath: notes))
+        } catch {
+            // Only a refusal is about access. Anything else, such as no notes at all, isn't.
+            let isRefused = (error as? CocoaError)?.code == .fileReadNoPermission
+            return BackupState(destinations: names, history: isRefused ? .noAccess : .unclear)
         }
         let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
         return BackupState(destinations: names, history: settings.map(history) ?? .unclear)
@@ -253,9 +259,9 @@ public enum DriveHealth {
     static func history(_ settings: [String: Any]) -> BackupState.History {
         guard let list = settings["Destinations"] as? [[String: Any]], !list.isEmpty else { return .unclear }
         let dates = list.map { $0["SnapshotDates"] as? [Date] }
-        // A date is a date, whatever the other destinations say.
-        if let last = dates.compactMap(\.self).joined().max() { return .last(last) }
-        return dates.allSatisfy { $0 != nil } ? .noneYet : .unclear
+        let isComplete = dates.allSatisfy { $0 != nil }
+        if let last = dates.compactMap(\.self).joined().max() { return .last(last, isComplete: isComplete) }
+        return isComplete ? .noneYet : .unclear
     }
 
     /// Those of the startup drive. Nil if macOS couldn't say.

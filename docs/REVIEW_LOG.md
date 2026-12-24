@@ -203,3 +203,11 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 | Related files that couldn't be measured completely had exact sizes | **Fixed.** "At least" |
 | Another drive in the same place showed the old list for a moment; depth limit ignored a low limit on open files | **Fixed** |
 | On drives that only know whole seconds, a file made in the second before a recording counts as new | **Accepted.** They can't tell |
+
+### Astra, fourth re-check (`9c7726e`): 2 blockers and 2 leftovers
+
+| Finding | Outcome |
+|---|---|
+| Any failure to read Time Machine's notes was blamed on missing access | **Fixed.** Only a refusal is |
+| With two backup drives and one that isn't understood, the other's old date counted as "out of date" | **Fixed.** Says which part is known, and gives no verdict |
+| "Ejected" vanished at once; a failed eject with another drive in its place kept loading | **Fixed** |

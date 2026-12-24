@@ -483,7 +483,7 @@ nonisolated struct DemoSource: SystemSource {
     }
 
     func backup() async -> BackupState? {
-        BackupState(destinations: ["Time Capsule Drive"], history: .last(Self.ago(19)))
+        BackupState(destinations: ["Time Capsule Drive"], history: .last(Self.ago(19), isComplete: true))
     }
 
     func snapshots() async -> [LocalSnapshot]? {

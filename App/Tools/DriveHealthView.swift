@@ -221,6 +221,10 @@ private struct WearView: View {
 private struct BackupCard: View {
     let backup: BackupState
 
+    private static func isOld(_ date: Date) -> Bool {
+        Date.now.timeIntervalSince(date) > 14 * 86400
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Image(systemName: "clock.arrow.circlepath").font(.title).foregroundStyle(.secondary).frame(width: 36)
@@ -231,8 +235,8 @@ private struct BackupCard: View {
             Spacer(minLength: 8)
             if backup.destinations.isEmpty {
                 Tag(text: "Not set up", symbol: "exclamationmark.triangle", tint: .orange)
-            } else if case let .last(last) = backup.history {
-                let isOld = Date.now.timeIntervalSince(last) > 14 * 86400
+            } else if case let .last(last, isComplete) = backup.history, isComplete || !Self.isOld(last) {
+                let isOld = Self.isOld(last)
                 Tag(
                     text: isOld ? "Out of date" : "Up to date",
                     symbol: isOld ? "exclamationmark.triangle" : "checkmark",
@@ -251,7 +255,10 @@ private struct BackupCard: View {
         }
         let place = "Backs up to \(backup.destinations.formatted(.list(type: .and)))."
         switch backup.history {
-        case let .last(date): return place + " Last backup \(date.formatted(.relative(presentation: .named)))."
+        case let .last(date, isComplete: false):
+            return place + " One of them was last used \(date.formatted(.relative(presentation: .named))). "
+                + "For the others it isn't clear."
+        case let .last(date, isComplete: true): return place + " Last backup \(date.formatted(.relative(presentation: .named)))."
         case .noneYet: return place + " No backup has finished yet."
         case .noAccess: return place + " Full Disk Access is needed to see when."
         case .unclear: return place + " It isn't clear when it last did. Time Machine's own settings show it."

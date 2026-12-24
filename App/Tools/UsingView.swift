@@ -49,6 +49,8 @@ final class UsingModel {
 
     private(set) var drive: String?
     @ObservationIgnored private var driveSystem: FileSystemID?
+    /// Goes up with every choice. Each one needs a fresh look, even at the same place.
+    private(set) var choices = 0
     var portFilter = ""
     var showsUDP = false
     private(set) var holders: [Question: [Holder]] = [:]
@@ -111,6 +113,7 @@ final class UsingModel {
         // Another drive in the same place is another drive.
         guard mount != drive || system != driveSystem else { return }
         (drive, driveSystem) = (mount, system)
+        choices += 1
         holders[.drive] = nil
         message = nil
         namedBlocker = nil
@@ -130,7 +133,7 @@ final class UsingModel {
             try await system.actions.eject(volume.mountPath, expected: identity)
             ejected = volume.name
             if drive == volume.mountPath {
-                drive = nil
+                (drive, driveSystem) = (nil, nil)
                 holders[.drive] = nil
             }
         } catch {
@@ -232,7 +235,7 @@ struct UsingView: View {
         .task(id: LoadKey(
             question: using.question,
             drive: using.drive,
-            system: drives.first { $0.mountPath == using.drive }?.fileSystem,
+            choices: using.choices,
             hasHelper: model.system.helper.isReady
         )) {
             await using.load()
@@ -264,7 +267,7 @@ struct UsingView: View {
     private struct LoadKey: Hashable {
         var question: UsingModel.Question
         var drive: String?
-        var system: FileSystemID?
+        var choices: Int
         var hasHelper: Bool
     }
 
