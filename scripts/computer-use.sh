@@ -13,7 +13,10 @@ app="${GGEZ_APP:-$PWD/.build/DerivedData/Build/Products/Debug/GGEZ Disk.app}"
 for volume in GGEZTest GGEZDest; do
   [[ -d "/Volumes/$volume" ]] || { echo "run scripts/make-fixture.sh up first" >&2; exit 1; }
 done
-pkill -x "GGEZ Disk" || true
+# Never close or drive a copy that the user has open. Test copies always have the lock.
+pkill -f 'GGEZ Disk --confine-operations-to' || true
+sleep 1
+if pgrep -x "GGEZ Disk" >/dev/null; then echo "GGEZ Disk is open; quit it first" >&2; exit 1; fi
 id=$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")
 open -n "$app" --args --confine-operations-to /Volumes/GGEZTest --confine-operations-to /Volumes/GGEZDest \
   --screen AW2725DF "$@"

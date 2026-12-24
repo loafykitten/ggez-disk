@@ -151,6 +151,72 @@ struct ScannerTests {
     }
 }
 
+/// What happens while macOS holds a folder back to ask the user for permission.
+struct WaitingTests {
+    /// Scans two folders, one of which doesn't open until `body` is done with the scanner.
+    private func withHeldFolder(_ body: (DiskScanner, Thread, () -> ScanResult?) throws -> Void) throws {
+        try withTemporaryFolder { folder in
+            for name in ["Held", "Open"] {
+                let sub = folder.appending(path: name)
+                try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+                try Data(count: 5000).write(to: sub.appending(path: "file"))
+            }
+            let gate = DispatchSemaphore(value: 0), done = Box()
+            let scanner = try DiskScanner(path: folder.path, onOpen: { path in
+                if path.hasSuffix("/Held") { gate.wait() }
+            })
+            let thread = Thread { done.result = scanner.runBlocking() }
+            thread.start()
+            defer { gate.signal() }
+            try body(scanner, thread) { done.result }
+            gate.signal()
+            usleep(200_000) // Lets the held thread run into whatever is left of the scan.
+        }
+    }
+
+    private final class Box: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: ScanResult?
+        var result: ScanResult? {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+    }
+
+    @Test func namesTheFolderBeingHeld() throws {
+        try withHeldFolder { scanner, _, result in
+            usleep(400_000)
+            #expect(scanner.waitingFolder(atLeast: .milliseconds(200))?.hasSuffix("/Held") == true)
+            #expect(scanner.waitingFolder(atLeast: .seconds(60)) == nil)
+            #expect(result() == nil)
+        }
+    }
+
+    @Test func cancellingDoesNotWaitForTheAnswer() throws {
+        try withHeldFolder { scanner, _, result in
+            usleep(300_000)
+            scanner.cancel()
+            let start = ContinuousClock.now
+            while result() == nil, ContinuousClock.now - start < .seconds(5) {
+                usleep(10000)
+            }
+            let finished = try #require(result())
+            #expect(ContinuousClock.now - start < .seconds(2))
+            #expect(finished.outcome == .cancelled)
+            #expect(finished.tree.flags(finished.tree.find("Held")).contains(.unreadable))
+            #expect(finished.tree.size(finished.tree.find("Open")) > 0)
+        }
+    }
+
+    @Test func nothingIsReportedOnceEverythingOpened() throws {
+        try withTemporaryFolder { folder in
+            let scanner = try DiskScanner(path: folder.path)
+            #expect(scanner.runBlocking().outcome == .complete)
+            #expect(scanner.waitingFolder(atLeast: .zero) == nil)
+        }
+    }
+}
+
 @Suite(.enabled(if: Manifest.current != nil, "run scripts/make-fixture.sh up first"), .serialized)
 struct FixtureTests {
     private let manifest = Manifest.current!

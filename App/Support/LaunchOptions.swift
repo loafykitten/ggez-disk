@@ -13,6 +13,9 @@ struct LaunchOptions {
     var screenName: String?
     /// `--window-size 900x600`, together with `--screen`.
     var windowSize: CGSize?
+    /// `--hold-folder <name>`: act for a while as if macOS were asking for permission to open this
+    /// folder. Development builds only.
+    var heldFolder: String?
     /// `--appearance light|dark`
     var appearance: String?
     /// `--reduce-motion`
@@ -38,6 +41,7 @@ struct LaunchOptions {
             case "--scan": scanPath = value()
             case "--screen": screenName = value()
             case "--window-size": windowSize = value().flatMap(Self.size)
+            case "--hold-folder": heldFolder = value()
             case "--appearance": appearance = value()
             case "--reduce-motion": reduceMotion = true
             default: break

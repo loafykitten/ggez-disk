@@ -89,6 +89,8 @@ final class ScanSession: Identifiable {
     private(set) var phase = Phase.idle
     private(set) var progress = ScanProgress()
     private(set) var elapsed: TimeInterval = 0
+    /// A folder macOS isn't opening, probably because it's asking the user for permission.
+    private(set) var waitingFolder: String?
     private(set) var snapshot: TreeSnapshot?
     /// Goes up every time the tree changes, so views and tasks can tell.
     private(set) var revision = 0
@@ -201,10 +203,18 @@ final class ScanSession: Identifiable {
         elapsed = 0
         preview = nil
         notice = nil
+        waitingFolder = nil
         Task {
-            // Opening the starting folder can block on a slow drive.
-            let made = await Task.detached { Self.makeScanner(volume: volume, path: path) }.value
+            // Opening the starting folder can block, on a slow drive or on a permission prompt.
+            let watcher = Task {
+                try? await Task.sleep(for: .seconds(3))
+                if !Task.isCancelled, scanID == id, isScanning { waitingFolder = path }
+            }
+            let held = LaunchOptions.current.heldFolder
+            let made = await Task.detached { Self.makeScanner(volume: volume, path: path, holding: held) }.value
+            watcher.cancel()
             guard scanID == id, isScanning else { return }
+            waitingFolder = nil
             switch made {
             case let .failure(error):
                 phase = .failed(Self.describe(error))
@@ -215,10 +225,18 @@ final class ScanSession: Identifiable {
         }
     }
 
-    private nonisolated static func makeScanner(volume: Volume?, path: String) -> Result<DiskScanner, ScanError> {
+    private nonisolated static func makeScanner(
+        volume: Volume?, path: String, holding held: String? = nil
+    ) -> Result<DiskScanner, ScanError> {
+        var onOpen: (@Sendable (String) -> Void)?
+        #if DEBUG
+            if let held {
+                onOpen = { path in if path.hasSuffix("/" + held) { Thread.sleep(forTimeInterval: 600) } }
+            }
+        #endif
         do throws(ScanError) {
-            if let volume { return try .success(VolumeScan.scanner(for: volume)) }
-            return try .success(DiskScanner(path: path))
+            if let volume { return try .success(VolumeScan.scanner(for: volume, onOpen: onOpen)) }
+            return try .success(DiskScanner(path: path, onOpen: onOpen))
         } catch {
             return .failure(error)
         }
@@ -231,10 +249,10 @@ final class ScanSession: Identifiable {
                 let update = await Task.detached {
                     let tree = TreeSnapshot(scanner.preview(), scan: id)
                     let layout = SunburstLayout(tree: tree.tree, root: FileTree.root)
-                    return (scanner.progress, Preview(tree: tree, layout: layout))
+                    return (scanner.progress, Preview(tree: tree, layout: layout), scanner.waitingFolder())
                 }.value
                 guard !Task.isCancelled, scanID == id else { return }
-                (progress, preview) = update
+                (progress, preview, waitingFolder) = update
                 elapsed = Date.now.timeIntervalSince(started)
                 try? await Task.sleep(for: .milliseconds(250))
             }
@@ -257,6 +275,7 @@ final class ScanSession: Identifiable {
             return
         }
         self.scanner = nil
+        waitingFolder = nil
         progress = result.progress
         unreadableCount = finished.unreadable
         hidesUnreadableNotice = false

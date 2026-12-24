@@ -198,11 +198,56 @@ private struct ScanningView: View {
                 .buttonStyle(.glass).controlSize(.large).keyboardShortcut(.cancelAction)
         }
         .padding(30)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // On top, so nothing moves when it comes and goes.
+        .overlay(alignment: .top) {
+            if let folder = session.waitingFolder { WaitingNotice(folder: folder) }
+        }
+        .animation(.smooth(duration: 0.3), value: session.waitingFolder)
     }
 
     /// Bytes found out of bytes used. Shared files are counted twice until the end, so stop short of full.
     private var fraction: Double? {
         guard let used = session.volume?.used, used > 0 else { return nil }
         return min(0.98, Double(session.progress.bytes) / Double(used))
+    }
+}
+
+/// Shown when a scan looks stuck because macOS is waiting for the user.
+private struct WaitingNotice: View {
+    @Environment(AppModel.self) private var model
+    let folder: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "hand.raised.fill").font(.title2).foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("macOS may be asking for permission").fontWeight(.semibold)
+                Text(
+                    "It hasn't opened “\(name)” yet. Look for a prompt, which can be on another display or behind a window."
+                )
+                .foregroundStyle(.secondary)
+                if model.access == .denied {
+                    Text("Full Disk Access avoids these prompts.").foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if model.access == .denied {
+                Button("Give Access…") { model.showsAccessGuide = true }.controlSize(.small)
+            }
+        }
+        .font(.callout)
+        .padding(14)
+        .frame(maxWidth: 520, alignment: .leading)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .padding(.top, 14)
+        .transition(.move(edge: .top).combined(with: .opacity))
+        .accessibilityElement(children: .contain)
+        .onAppear { AccessibilityNotification.Announcement("macOS may be asking for permission to open \(name)").post()
+        }
+    }
+
+    private var name: String {
+        (PathMapper.system.finderPath(folder) as NSString).lastPathComponent
     }
 }

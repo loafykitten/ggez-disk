@@ -68,6 +68,8 @@ public final class DiskScanner: Sendable {
         var active = 0
         var progress = ScanProgress()
         var tooLarge = false
+        /// The result was handed out without waiting for folders that never opened.
+        var isAbandoned = false
     }
 
     public let rootPath: String
@@ -77,8 +79,13 @@ public final class DiskScanner: Sendable {
     private let condition = NSCondition()
     private let cancelled = Atomic<Bool>(false)
     private let started = Atomic<Bool>(false)
+    private let opening = OpenTracker()
+    private let onOpen: (@Sendable (String) -> Void)?
 
-    public init(path: String, workers: Int = 6, synthetic: [SyntheticItem] = []) throws(ScanError) {
+    /// `onOpen` runs right before each folder is opened, for tests that need a folder to be slow.
+    public init(
+        path: String, workers: Int = 6, synthetic: [SyntheticItem] = [], onOpen: (@Sendable (String) -> Void)? = nil
+    ) throws(ScanError) {
         guard ggez_disable_materialization() == 0 else { throw .cannotPreventDownloads }
         // Links in the starting path are the user's choice. After this, none are followed.
         guard let resolved = realpath(path, nil) else { throw .cannotOpen(path: path, code: errno) }
@@ -86,6 +93,7 @@ public final class DiskScanner: Sendable {
         rootPath = String(cString: resolved)
         workerCount = max(1, workers)
         self.synthetic = synthetic
+        self.onOpen = onOpen
 
         let descriptor = ggez_open_directory(rootPath)
         guard descriptor >= 0 else { throw .cannotOpen(path: path, code: errno) }
@@ -110,6 +118,11 @@ public final class DiskScanner: Sendable {
 
     public var progress: ScanProgress {
         state.withLock { $0.progress }
+    }
+
+    /// A folder macOS hasn't opened for a while, most likely because it's asking the user for permission.
+    public func waitingFolder(atLeast limit: Duration = .seconds(3)) -> String? {
+        opening.waiting(atLeast: limit)
     }
 
     /// A small tree of the biggest folders found so far, for showing while the scan runs.
@@ -146,13 +159,18 @@ public final class DiskScanner: Sendable {
             thread.qualityOfService = .userInitiated
             thread.start()
         }
-        group.wait()
+        // A folder that's waiting for the user's permission can't be interrupted. After a cancel, leave
+        // it behind instead of making the user answer first.
+        while group.wait(timeout: .now() + 0.1) == .timedOut {
+            if cancelled.load(ordering: .relaxed), group.wait(timeout: .now() + 0.5) == .timedOut { break }
+        }
 
         var (tree, progress, tooLarge) = state.withLock { state in
             // Folders that were never opened are unknown, which isn't the same as empty.
-            for folder in state.queue {
-                state.tree.setFlag(.unreadable, on: folder.node)
+            for node in state.queue.map(\.node) + opening.folders {
+                state.tree.setFlag(.unreadable, on: node)
             }
+            state.isAbandoned = true
             let result = (state.tree, state.progress, state.tooLarge)
             state.tree = FileTree(rootPath: rootPath) // Avoids keeping two copies while refreshing.
             return result
@@ -226,9 +244,13 @@ public final class DiskScanner: Sendable {
         _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>
     ) -> Listing {
         var listing = Listing()
+        opening.begin(folder.node, path: folder.path)
+        onOpen?(folder.path)
         let descriptor = ggez_open_directory(folder.path)
+        let code = errno
+        opening.end(folder.node)
         guard descriptor >= 0 else {
-            listing.problem = errno == ENOENT ? .vanished : .unreadable
+            listing.problem = code == ENOENT ? .vanished : .unreadable
             return listing
         }
         defer { close(descriptor) }
@@ -319,6 +341,7 @@ public final class DiskScanner: Sendable {
 
         condition.lock()
         state.withLock { state in
+            guard !state.isAbandoned else { return }
             state.active -= 1
             state.progress.files += files
             state.progress.folders += folderCount
