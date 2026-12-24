@@ -124,6 +124,10 @@ public struct Volume: Identifiable, Hashable, Sendable {
         return FileSystemID(first: info.f_fsid.val.0, second: info.f_fsid.val.1)
     }
 
+    public static func capacityAndAvailable(at path: String) -> (capacity: Int64, available: Int64)? {
+        space(at: path).map { ($0.size, $0.available) }
+    }
+
     /// Free space right now, for measuring what an operation really gave back.
     public static func availableSpace(at path: String) -> Int64? {
         space(at: path)?.available

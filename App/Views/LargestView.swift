@@ -26,6 +26,7 @@ struct LargestView: View {
                         "Nothing matches", systemImage: "line.3.horizontal.decrease",
                         description: Text("Try a smaller size or a different filter.")
                     )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     list(nodes)
                 }
@@ -54,8 +55,7 @@ struct LargestView: View {
         nodes.flatMap { node in
             var rows = [Row(node: node, isChild: false)]
             if expanded.contains(node) {
-                rows += tree.childrenBySize(node).prefix(6).filter { tree.size($0) > 0 }
-                    .map { Row(node: $0, isChild: true, parent: node) }
+                rows += tree.biggestChildren(node, limit: 6).map { Row(node: $0, isChild: true, parent: node) }
             }
             return rows
         }
@@ -179,6 +179,8 @@ struct FlatItemRow: View {
     let tree: FileTree
     let node: NodeID
     var showsLocation = true
+    /// Off for things that are handled somewhere else and mustn't be collected.
+    var isCollectable = true
     @State private var isHovering = false
 
     var body: some View {
@@ -191,7 +193,9 @@ struct FlatItemRow: View {
                 }
             }
             Spacer(minLength: 12)
-            BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+            if isCollectable {
+                BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
+            }
             if let date = tree.lastModified(node) {
                 Text(date, format: .dateTime.year().month(.abbreviated))
                     .font(.callout).foregroundStyle(.secondary).frame(width: 80, alignment: .trailing)
@@ -207,7 +211,7 @@ struct FlatItemRow: View {
         .padding(.vertical, 4)
         .contentShape(.rect)
         .onHover { isHovering = $0 }
-        .draggable(DraggedItem(node: node, target: session.target))
+        .modifier(DragSource(item: isCollectable ? session.dragged(node) : nil))
         .accessibilityElement(children: .combine)
     }
 
@@ -226,7 +230,7 @@ struct BasketButton: View {
     var isVisible: Bool
 
     var body: some View {
-        let isIn = model.basket.contains(node, in: session.target)
+        let isIn = model.basket.contains(node, in: session)
         Button(
             isIn ? "Remove from Basket" : "Add to Basket",
             systemImage: isIn ? "checkmark.circle.fill" : "plus.circle"

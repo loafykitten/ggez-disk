@@ -137,6 +137,17 @@ struct FileTreeTests {
 }
 
 struct PathMapperTests {
+    @Test func findsItemsInEitherSpelling() {
+        var tree = FileTree(rootPath: "/System/Volumes/Data")
+        let users = tree.appendChildren([item("Users", folder: true)], to: 0)
+        let file = tree.appendChildren([item("x", 1)], to: users)
+        tree.refresh()
+        #expect(tree.node(atFinderPath: "/Users/x") == file)
+        #expect(tree.node(atFinderPath: "/System/Volumes/Data/Users/x") == file)
+        #expect(tree.node(atFinderPath: "/") == 0)
+        #expect(tree.node(atFinderPath: "/Volumes/USB/x") == nil)
+    }
+
     private let mapper = PathMapper(table: "/Users\tUsers\n/usr/local\tusr/local\n/private\tprivate\n")
 
     @Test(arguments: [

@@ -20,6 +20,15 @@ public struct MovePlan: Sendable {
     public var bytesToCopy: Int64 = 0
     var keepsPermissions = true
 
+    /// Items already on the destination drive are only renamed.
+    public var renamedCount: Int {
+        items.count { $0.item.fileSystem == destinationSystem }
+    }
+
+    public var copiedCount: Int {
+        items.count - renamedCount
+    }
+
     public var itemCount: Int {
         items.reduce(0) { $0 + $1.listing.itemCount }
     }

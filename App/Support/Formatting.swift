@@ -1,19 +1,19 @@
 import Foundation
 
-extension Int64 {
+nonisolated extension Int64 {
     /// Decimal units, like Finder.
     var formattedSize: String {
         formatted(.byteCount(style: .file, spellsOutZero: false))
     }
 }
 
-extension Int {
+nonisolated extension Int {
     func counted(_ singular: String, _ plural: String? = nil) -> String {
         "\(formatted()) \(self == 1 ? singular : plural ?? singular + "s")"
     }
 }
 
-func formattedShare(_ part: Int64, of whole: Int64) -> String {
+nonisolated func formattedShare(_ part: Int64, of whole: Int64) -> String {
     guard whole > 0 else { return "0%" }
     let share = Double(part) / Double(whole)
     if part > 0, share < 0.001 { return "<0.1%" }

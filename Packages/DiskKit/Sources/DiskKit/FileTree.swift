@@ -223,6 +223,32 @@ public struct FileTree: Sendable {
         return current
     }
 
+    /// Finds an item by its location in either spelling, as Finder shows it or on the Data volume.
+    public func node(atFinderPath path: String, mapper: PathMapper = .system) -> NodeID? {
+        let root = mapper.finderPath(rootPath), wanted = mapper.finderPath(path)
+        if wanted == root { return Self.root }
+        let prefix = root == "/" ? "/" : root + "/"
+        guard wanted.hasPrefix(prefix) else { return nil }
+        return node(at: (rootPath == "/" ? "" : rootPath) + "/" + wanted.dropFirst(prefix.count))
+    }
+
+    /// The biggest few children, without sorting all of them.
+    public func biggestChildren(_ node: NodeID, limit: Int) -> [NodeID] {
+        var biggest = BiggestItems(limit: limit)
+        for child in children(node) where totals[Int(child)] > 0 {
+            biggest.add(child, in: self)
+        }
+        return biggest.sorted(in: self)
+    }
+
+    /// Folders that couldn't be read, leaving out the ones macOS keeps at the top of every drive.
+    public var notableUnreadableCount: Int {
+        let ignored: Set = [
+            ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", ".TemporaryItems", ".Trashes", ".Trash",
+        ]
+        return unreadableFolders.count { !(parents[Int($0)] == Self.root && ignored.contains(rawName($0))) }
+    }
+
     func sharedStorage(_ node: NodeID) -> SharedStorage? {
         var low = 0, high = shared.count
         while low < high {

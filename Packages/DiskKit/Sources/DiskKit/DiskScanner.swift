@@ -149,6 +149,10 @@ public final class DiskScanner: Sendable {
         group.wait()
 
         var (tree, progress, tooLarge) = state.withLock { state in
+            // Folders that were never opened are unknown, which isn't the same as empty.
+            for folder in state.queue {
+                state.tree.setFlag(.unreadable, on: folder.node)
+            }
             let result = (state.tree, state.progress, state.tooLarge)
             state.tree = FileTree(rootPath: rootPath) // Avoids keeping two copies while refreshing.
             return result
@@ -198,7 +202,10 @@ public final class DiskScanner: Sendable {
         condition.lock()
         defer { condition.unlock() }
         while true {
-            if cancelled.load(ordering: .relaxed) { return nil }
+            if cancelled.load(ordering: .relaxed) || state.withLock({ $0.tooLarge }) {
+                condition.broadcast()
+                return nil
+            }
             let (folder, finished) = state.withLock { state -> (Folder?, Bool) in
                 if let folder = state.queue.popLast() {
                     state.active += 1
@@ -330,7 +337,6 @@ public final class DiskScanner: Sendable {
                 || !state.tree.canStore(names: batch.names.count)
             {
                 state.tooLarge = true
-                state.queue.removeAll()
                 state.tree.setFlag(.unreadable, on: folder.node)
                 return
             }

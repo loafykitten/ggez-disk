@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let basket, basket.isBusy else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "GGEZ Disk is still working"
-        alert.informativeText = "It can stop safely and quit. Anything half-done is undone first."
+        alert.informativeText = "It can stop safely and quit. Finished items stay finished, and anything half-done is undone."
         alert.addButton(withTitle: "Keep Working")
         alert.addButton(withTitle: "Stop and Quit")
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }

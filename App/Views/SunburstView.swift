@@ -141,7 +141,7 @@ struct SunburstView: View {
     @Binding var hovered: NodeID?
     var isInteractive = true
     var canGoUp = false
-    var target: ScanTarget?
+    var drag: (NodeID) -> DraggedItem? = { _ in nil }
     var onOpen: (NodeID) -> Void = { _ in }
     var onSelect: (NodeID) -> Void = { _ in }
     var onUp: () -> Void = {}
@@ -182,13 +182,14 @@ struct SunburstView: View {
                 }
             }
             .onTapGesture(coordinateSpace: .local) { point in
-                guard isInteractive else { return }
+                // While zooming, what's under the pointer isn't what the final layout says.
+                guard isInteractive, zoom == nil else { return }
                 tap(at: point, side: side)
             }
             .onDrag {
-                guard let target, let segment = hoveredSegment, segment.style == .folder || segment.style == .file
+                guard let segment = hoveredSegment, segment.style == .folder || segment.style == .file
                 else { return NSItemProvider() }
-                return DraggedItem(node: segment.node, target: target).provider
+                return drag(segment.node)?.provider ?? NSItemProvider()
             }
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }

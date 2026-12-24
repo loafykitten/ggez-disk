@@ -11,6 +11,8 @@ struct LaunchOptions {
     var scanPath: String?
     /// `--screen <name>`: put the window on the display whose name contains this.
     var screenName: String?
+    /// `--window-size 900x600`, together with `--screen`.
+    var windowSize: CGSize?
     /// `--appearance light|dark`
     var appearance: String?
     /// `--reduce-motion`
@@ -19,20 +21,34 @@ struct LaunchOptions {
     static let current = LaunchOptions(arguments: Array(ProcessInfo.processInfo.arguments.dropFirst()))
 
     init(arguments: [String]) {
-        var iterator = arguments.makeIterator()
-        while let argument = iterator.next() {
-            switch argument {
+        var index = 0
+        /// The value after an option. Never swallows the next option, so a missing value can't
+        /// hide the test lock.
+        func value() -> String? {
+            guard index + 1 < arguments.count, !arguments[index + 1].hasPrefix("--") else { return nil }
+            index += 1
+            return arguments[index]
+        }
+        while index < arguments.count {
+            switch arguments[index] {
             case "--confine-operations-to":
                 // A missing path must lock everything down, not unlock it.
-                confinement = (confinement ?? []) + [iterator.next() ?? ""]
-            case "--move-destination": moveDestination = iterator.next()
-            case "--scan": scanPath = iterator.next()
-            case "--screen": screenName = iterator.next()
-            case "--appearance": appearance = iterator.next()
+                confinement = (confinement ?? []) + [value() ?? ""]
+            case "--move-destination": moveDestination = value()
+            case "--scan": scanPath = value()
+            case "--screen": screenName = value()
+            case "--window-size": windowSize = value().flatMap(Self.size)
+            case "--appearance": appearance = value()
             case "--reduce-motion": reduceMotion = true
             default: break
             }
+            index += 1
         }
+    }
+
+    private static func size(_ text: String) -> CGSize? {
+        let parts = text.split(separator: "x").compactMap { Double($0) }
+        return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : nil
     }
 
     var isTestMode: Bool {

@@ -26,7 +26,7 @@ final class AppModel {
         }
         Task {
             await refreshVolumes()
-            await basket.checkUnfinished()
+            await basket.checkInterrupted()
             if let path = LaunchOptions.current.scanPath {
                 let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)
                 if case .folder = target { addFolder(path) }
@@ -107,6 +107,20 @@ final class AppModel {
         }
     }
 
+    /// Items moved within or between scanned drives show up where they went.
+    func showArrivals(in folder: String) async {
+        for session in sessions.values {
+            guard let tree = session.tree, let node = tree.node(atFinderPath: folder),
+                  tree.fileSystem == Volume.fileSystem(at: folder)
+            else { continue }
+            if node == FileTree.root {
+                session.notice = "Items were moved here. Scan again to see them."
+            } else {
+                await session.rescanFolder(node)
+            }
+        }
+    }
+
     func isConnected(_ target: ScanTarget) -> Bool {
         if case .volume = target { return volume(for: target) != nil }
         return true
@@ -159,7 +173,7 @@ final class AppModel {
                 self.trashReminder.refresh()
                 Task {
                     await self.refreshVolumes()
-                    await self.basket.checkUnfinished()
+                    await self.basket.checkInterrupted()
                 }
             }
         })

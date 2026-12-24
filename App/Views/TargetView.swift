@@ -32,21 +32,30 @@ struct TargetView: View {
             )
         }
         if model.trashReminder.isVisible {
-            let reminder = model.trashReminder
             Banner(
-                symbol: "trash", tint: .blue,
-                text: "\(reminder.size.formattedSize) is waiting in the Trash. Empty it to get the space back.",
-                onDismiss: { reminder.dismiss() }
+                symbol: "trash",
+                tint: .blue,
+                text: model.trashReminder.text,
+                onDismiss: { model.trashReminder.dismiss() }
             ) {
                 Button("Open Trash") { TrashReminder.openTrash() }
             }
         }
-        if !model.basket.unfinished.isEmpty {
+        if !model.basket.interruptedDeletes.isEmpty {
+            let count = model.basket.interruptedDeletes.count.counted("item")
             Banner(
                 symbol: "arrow.uturn.backward.circle", tint: .orange,
-                text: "GGEZ Disk was interrupted last time. \(model.basket.unfinished.count.counted("item")) can be put back in place."
+                text: "A delete was interrupted last time. \(count) can be put back where they were."
             ) {
-                Button("Put Back") { model.basket.resolveUnfinished() }
+                Button("Put Back") { model.basket.putBackInterrupted() }
+            }
+        }
+        if !model.basket.interruptedCopies.isEmpty {
+            Banner(
+                symbol: "doc.on.doc", tint: .orange,
+                text: "A move was interrupted last time. The originals are safe, but an unfinished copy was left behind."
+            ) {
+                Button("Move Copy to Trash") { model.basket.discardInterruptedCopies() }
             }
         }
         if let drive = model.basket.waitingDrives.first {
@@ -84,7 +93,7 @@ struct TargetView: View {
                     text: "The drive went away during the scan, so sizes are incomplete."
                 )
             case .complete:
-                if session.progress.unreadable > 0 { unreadableBanner }
+                if session.unreadableCount > 0, !session.hidesUnreadableNotice { unreadableBanner }
             }
         }
         if let notice = session.notice {
@@ -97,11 +106,13 @@ struct TargetView: View {
     }
 
     @ViewBuilder private var unreadableBanner: some View {
-        let text = "Couldn't read \(session.progress.unreadable.counted("folder"))."
-        if model.access == .denied, session.volume?.kind == .startup || session.volume == nil {
-            Banner(symbol: "lock", text: text + " Full Disk Access lets GGEZ Disk measure them.") {
-                Button("Give Access…") { model.showsAccessGuide = true }
-            }
+        let count = session.unreadableCount.counted("folder")
+        let canHelp = model.access == .denied && session.volume.map { $0.kind == .startup } ?? true
+        Banner(
+            symbol: "lock", text: "Couldn't read \(count), so sizes may be a little low.",
+            onDismiss: { session.hidesUnreadableNotice = true }
+        ) {
+            if canHelp { Button("Give Access…") { model.showsAccessGuide = true } }
         }
     }
 

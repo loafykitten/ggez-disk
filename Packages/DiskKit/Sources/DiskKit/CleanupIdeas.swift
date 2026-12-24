@@ -96,10 +96,12 @@ public extension CleanupIdea {
         IdeaRule(
             id: "installers", title: "Installers in Downloads",
             explanation: "Once an app is installed, its installer isn't needed. You can usually download it again.",
-            symbol: "arrow.down.app", safety: .replaceable, match: .files(
-                ["dmg", "pkg", "xip", "iso"],
-                inFolder: "Downloads"
-            )
+            symbol: "arrow.down.app", safety: .replaceable, match: .files(["pkg", "xip"], inFolder: "Downloads")
+        ),
+        IdeaRule(
+            id: "disk-images", title: "Disk images in Downloads",
+            explanation: "Usually app installers, which you can download again. Check for any you made yourself.",
+            symbol: "opticaldisc", safety: .lookFirst, match: .files(["dmg", "iso"], inFolder: "Downloads")
         ),
         IdeaRule(
             id: "device-backups", title: "iPhone and iPad backups",
@@ -143,7 +145,8 @@ public extension CleanupIdea {
         in tree: FileTree, now: Date = .now, mapper: PathMapper = .system, isAllowed: (NodeID) -> Bool = { _ in true }
     ) -> [CleanupIdea] {
         let finder = IdeaFinder(tree: tree, now: now, mapper: mapper)
-        var claimed: Set<NodeID> = []
+        // What the information cards cover is handled somewhere else, so no other idea may offer it.
+        var claimed = Set(rules.filter { $0.safety == .information }.flatMap { finder.nodes(for: $0.match) })
         return rules.compactMap { rule in
             var nodes = finder.nodes(for: rule.match).filter { tree.size($0) > 0 }
             if rule.safety != .information {
@@ -201,7 +204,8 @@ private struct IdeaFinder {
         case let .homeItems(items):
             return homes.flatMap { home in items.compactMap { tree.node(at: home + "/" + $0) } }
         case let .folder(name, companion):
-            return matching { node in
+            let managed = managedFolders()
+            return matching(isExcluded: { managed.contains($0) || tree.isPackage($0) }) { node in
                 tree.isDirectory(node) && hasName(node, name) && tree.parent(node).map { parent in
                     tree.children(parent).contains { !tree.isDirectory($0) && hasName($0, companion) }
                 } == true
@@ -234,18 +238,29 @@ private struct IdeaFinder {
         }
     }
 
+    /// Apps and libraries contain project-like folders that they need to work.
+    private func managedFolders() -> Set<NodeID> {
+        let places = ["/Applications", "/Library", "/opt", "/usr", "/private"]
+        return Set(places.compactMap { tree.node(atFinderPath: $0, mapper: mapper) }
+            + homes.compactMap { tree.node(at: $0 + "/Library") })
+    }
+
     private func hasName(_ node: NodeID, _ name: String) -> Bool {
         Int(tree.nameLengths[Int(node)]) == name.utf8.count && tree.nameBytes(node).elementsEqual(name.utf8)
     }
 
     /// Checks every item, but doesn't look inside something that already matched.
-    private func matching(_ test: (NodeID) -> Bool) -> [NodeID] {
+    private func matching(
+        isExcluded: (NodeID) -> Bool = { _ in false }, _ test: (NodeID) -> Bool
+    ) -> [NodeID] {
         var result: [NodeID] = []
         var isInside = [Bool](repeating: false, count: tree.count)
         for index in 1 ..< max(1, tree.count) {
             let node = NodeID(index)
             if tree.isRemoved(node) || tree.kind(node) == .synthetic { continue }
             if isInside[Int(tree.parents[index])] {
+                isInside[index] = true
+            } else if isExcluded(node) {
                 isInside[index] = true
             } else if test(node) {
                 isInside[index] = true

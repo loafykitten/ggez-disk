@@ -143,7 +143,10 @@ struct ScannerTests {
         try withTemporaryFolder { folder in
             let scanner = try DiskScanner(path: folder.path)
             scanner.cancel()
-            #expect(scanner.runBlocking().outcome == .cancelled)
+            let result = scanner.runBlocking()
+            #expect(result.outcome == .cancelled)
+            // Never opened, so its contents are unknown rather than empty.
+            #expect(result.tree.flags(0).contains(.unreadable))
         }
     }
 }

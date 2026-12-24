@@ -6,16 +6,31 @@ import Observation
 /// Items the user collected, and the operations on them. Collecting never touches a file.
 @Observable
 final class Basket {
-    struct Item: Identifiable, Equatable {
+    nonisolated struct Item: Identifiable, Equatable {
         var target: ScanTarget
+        /// Valid in the scan below, and nowhere else.
         var node: NodeID
+        var scan: UUID
         var name: String
-        var path: String
         var size: Int64
+        /// What operations act on: the exact file, by location, drive and ID.
         var file: FileItem
+        /// One spelling per location, so the same file found by two scans is recognised.
+        var location: String
 
         var id: String {
-            path
+            location
+        }
+
+        init(target: ScanTarget, snapshot: TreeSnapshot, node: NodeID) {
+            let tree = snapshot.tree
+            self.target = target
+            self.node = node
+            scan = snapshot.scan
+            name = tree.name(node)
+            size = tree.size(node)
+            file = FileItem(tree: tree, node: node)
+            location = PathMapper.system.finderPath(file.path)
         }
     }
 
@@ -25,26 +40,46 @@ final class Basket {
     }
 
     /// Something finished and the user should see how it went.
-    struct Report: Identifiable {
+    nonisolated struct Report: Identifiable {
         let id = UUID()
         var title: String
-        var detail: String
-        var problems: [Problem]
+        var detail = ""
+        var problems: [Problem] = []
         var isSuccess: Bool
 
-        struct Problem: Identifiable {
-            var id: String {
-                name + message
-            }
-
+        nonisolated struct Problem: Identifiable {
             var name: String
             var message: String
             var path: String
+
+            var id: String {
+                path + message
+            }
+
+            init(name: String, message: String, path: String) {
+                self.name = name.replacing(":", with: "/")
+                self.message = message
+                self.path = path
+            }
+
+            init?(_ result: OperationResult) {
+                switch result.outcome {
+                case let .failed(error):
+                    self.init(name: result.item.name, message: error.message, path: result.item.path)
+                case let .copied(_, reason):
+                    self.init(
+                        name: result.item.name,
+                        message: "Copied, but the original was kept. \(reason)",
+                        path: result.item.path
+                    )
+                default: return nil
+                }
+            }
         }
     }
 
     private(set) var items: [Item] = []
-    private(set) var estimates: [ScanTarget: FreedEstimate] = [:]
+    private(set) var estimate = FreedEstimate()
     private(set) var work: Work?
     private(set) var progress = OperationProgress()
     var isExpanded = false
@@ -52,12 +87,17 @@ final class Basket {
     var report: Report?
     var deletionPlan: DeletionPlan?
     var movePlan: MovePlan?
+    /// Items set aside or half-copied when the app last stopped.
+    private(set) var interruptedDeletes: [Journal.Unfinished] = []
+    private(set) var interruptedCopies: [Journal.Unfinished] = []
+    /// Interrupted deletes on drives that aren't connected.
+    private(set) var waitingDrives: [String] = []
 
     let policy: SafetyPolicy
     private let journal = Journal()
     private weak var model: AppModel?
-    private var operations: FileOperations?
-    private var estimateTask: Task<Void, Never>?
+    @ObservationIgnored private var operations: FileOperations?
+    @ObservationIgnored private var estimateTask: Task<Void, Never>?
 
     init(model: AppModel) {
         self.model = model
@@ -68,50 +108,91 @@ final class Basket {
         work != nil
     }
 
-    // MARK: Collecting
-
-    func contains(_ node: NodeID, in target: ScanTarget) -> Bool {
-        items.contains { $0.node == node && $0.target == target }
+    var totalSize: Int64 {
+        items.reduce(0) { $0 + $1.size }
     }
 
-    func refusal(for node: NodeID, in session: ScanSession) -> String? {
-        guard let tree = session.tree else { return "This hasn't been scanned." }
-        switch tree.kind(node) {
-        case .synthetic: return "This isn't a file, so it can't be removed here."
-        default: break
-        }
-        if node == FileTree.root, case .volume = session.target { return Refusal.driveItself.message }
-        if tree.flags(node).contains(.mountPoint) { return Refusal.driveItself.message }
-        return policy.refusal(for: tree.path(node))?.message
+    // MARK: Collecting
+
+    func contains(_ node: NodeID, in session: ScanSession) -> Bool {
+        items.contains { $0.node == node && $0.scan == session.snapshot?.scan }
     }
 
     func add(_ nodes: [NodeID], from session: ScanSession) {
-        guard !isBusy, let tree = session.tree else { return }
+        guard !isBusy, let snapshot = session.snapshot else { return }
         refusalNotice = nil
-        for node in tree.withoutNested(nodes) {
-            if let reason = refusal(for: node, in: session) {
-                refusalNotice = "“\(tree.name(node))” can't be added. \(reason)"
-                continue
+        let policy = policy, target = session.target, existing = items
+        let isWholeDrive = if case .volume = target { true } else { false }
+        Task {
+            // The safety check asks the file system, which can be slow, so it can't run here.
+            let (items, refusal) = await inBackground { _ in
+                Self.collect(
+                    nodes, from: snapshot, target: target, isWholeDrive: isWholeDrive, into: existing, policy: policy
+                )
             }
-            // Already in here as part of a folder.
-            let mine = items.filter { $0.target == session.target }
-            if mine.contains(where: { tree.isInside(node, $0.node) }) { continue }
-            items.removeAll { $0.target == session.target && tree.isInside($0.node, node) }
-            let file = FileItem(tree: tree, node: node)
-            // The same file reached through another scan, such as a folder scanned on its own.
-            items.removeAll { $0.file.path == file.path || $0.file.path.hasPrefix(file.path + "/") }
-            if items.contains(where: { file.path.hasPrefix($0.file.path + "/") }) { continue }
-            items.append(Item(
-                target: session.target, node: node, name: tree.name(node), path: tree.path(node),
-                size: tree.size(node), file: file
-            ))
+            // Something else changed the Basket or the results meanwhile. Rare enough to just retry.
+            guard self.items == existing, session.snapshot === snapshot else {
+                if session.snapshot?.scan == snapshot.scan { add(nodes, from: session) }
+                return
+            }
+            guard !isBusy else { return }
+            self.items = items
+            refusalNotice = refusal
+            updateEstimate()
         }
-        updateEstimate()
+    }
+
+    private nonisolated static func collect(
+        _ nodes: [NodeID], from snapshot: TreeSnapshot, target: ScanTarget, isWholeDrive: Bool,
+        into existing: [Item], policy: SafetyPolicy
+    ) -> (items: [Item], refusal: String?) {
+        let tree = snapshot.tree
+        let valid = nodes.filter { snapshot.isCurrent($0, from: snapshot.scan) }
+        var refused: [(name: String, reason: String)] = []
+        var added: [Item] = []
+        for node in tree.withoutNested(valid) {
+            let reason: String? = if tree.kind(node) == .synthetic {
+                "This isn't a file, so it can't be removed here."
+            } else if (node == FileTree.root && isWholeDrive) || tree.flags(node).contains(.mountPoint) {
+                Refusal.driveItself.message
+            } else {
+                policy.refusal(for: tree.path(node))?.message
+            }
+            if let reason {
+                refused.append((tree.name(node), reason))
+            } else {
+                added.append(Item(target: target, snapshot: snapshot, node: node))
+            }
+        }
+        // Keep only the outermost of everything, old and new, whichever scan it came from.
+        let locations = Set((existing + added).map(\.location))
+        var seen: Set<String> = []
+        let items = (existing + added).filter { item in
+            var parent = (item.location as NSString).deletingLastPathComponent
+            while parent.count > 1 {
+                if locations.contains(parent) { return false }
+                parent = (parent as NSString).deletingLastPathComponent
+            }
+            return seen.insert(item.location).inserted
+        }
+        let notice: String? = if refused.count > 1 {
+            "\(refused.count.counted("item")) can't be added, because macOS or this drive needs them."
+        } else {
+            refused.first.map { "“\($0.name)” can't be added. \($0.reason)" }
+        }
+        return (items, notice)
+    }
+
+    /// The results an item was chosen in, if they're still the ones on screen.
+    func currentTree(for item: Item) -> FileTree? {
+        guard let snapshot = model?.sessions[item.target]?.snapshot, snapshot.isCurrent(item.node, from: item.scan)
+        else { return nil }
+        return snapshot.tree
     }
 
     func toggle(_ node: NodeID, from session: ScanSession) {
-        if contains(node, in: session.target) {
-            remove(items.filter { $0.node == node && $0.target == session.target })
+        if contains(node, in: session) {
+            remove(items.filter { $0.node == node && $0.scan == session.snapshot?.scan })
         } else {
             add([node], from: session)
         }
@@ -126,25 +207,17 @@ final class Basket {
     func empty() {
         guard !isBusy else { return }
         items = []
-        isExpanded = false
         updateEstimate()
     }
 
-    /// Drops items that a rescan showed to be gone, and refreshes the sizes of the rest.
+    /// After a scan or rescan, finds each item again by location, drive, ID and kind. Anything
+    /// that isn't exactly what the user chose is dropped.
     func refresh(_ target: ScanTarget) {
-        guard let tree = model?.sessions[target]?.tree else {
-            items.removeAll { $0.target == target }
-            updateEstimate()
-            return
-        }
+        let snapshot = model?.sessions[target]?.snapshot
         items = items.compactMap { item in
             guard item.target == target else { return item }
-            guard let node = tree.node(at: item.path), tree.fileID(node) == item.file.fileID else { return nil }
-            var item = item
-            item.node = node
-            item.size = tree.size(node)
-            item.file = FileItem(tree: tree, node: node)
-            return item
+            guard let snapshot, let node = snapshot.tree.node(for: item.file) else { return nil }
+            return Item(target: target, snapshot: snapshot, node: node)
         }
         updateEstimate()
     }
@@ -152,27 +225,29 @@ final class Basket {
     private func updateEstimate() {
         estimateTask?.cancel()
         if items.isEmpty { isExpanded = false }
-        let groups = Dictionary(grouping: items, by: \.target)
-        let work = groups.compactMap { target, items in
-            model?.sessions[target]?.snapshot.map { (target, $0, items.map(\.node)) }
-        }
+        let selection = estimateInput(items)
         estimateTask = Task {
-            let result = await Task.detached {
-                Dictionary(uniqueKeysWithValues: work.map { target, snapshot, nodes in
-                    (target, snapshot.tree.estimateFreed(removing: nodes))
-                })
-            }.value
-            if !Task.isCancelled { estimates = result }
+            let result = await inBackground { _ in Self.estimate(selection) }
+            if !Task.isCancelled { estimate = result }
         }
     }
 
-    var totalSize: Int64 {
-        items.reduce(0) { $0 + $1.size }
+    private nonisolated struct Selection {
+        var snapshot: TreeSnapshot
+        var nodes: [NodeID]
     }
 
-    /// Adding up separate drives is safe, because storage is never shared between them.
-    var estimate: FreedEstimate {
-        estimates.values.reduce(into: FreedEstimate()) { sum, next in
+    private func estimateInput(_ items: [Item]) -> [Selection] {
+        Dictionary(grouping: items, by: \.target).compactMap { target, items in
+            guard let snapshot = model?.sessions[target]?.snapshot else { return nil }
+            return Selection(snapshot: snapshot, nodes: items.filter { $0.scan == snapshot.scan }.map(\.node))
+        }
+    }
+
+    private nonisolated static func estimate(_ selections: [Selection]) -> FreedEstimate {
+        let scansPerDrive = Dictionary(grouping: selections) { $0.snapshot.tree.fileSystem }
+        return selections.reduce(into: FreedEstimate()) { sum, selection in
+            let next = selection.snapshot.tree.estimateFreed(removing: selection.nodes)
             sum.atLeast += next.atLeast
             sum.atMost += next.atMost
             sum.itemCount += next.itemCount
@@ -181,15 +256,18 @@ final class Basket {
             sum.sharesStorage = sum.sharesStorage || next.sharesStorage
             sum.isApproximate = sum.isApproximate || next.isApproximate
             sum.hasUnreadable = sum.hasUnreadable || next.hasUnreadable
+            // The other copies may have been collected from another scan of the same drive.
+            if (scansPerDrive[selection.snapshot.tree.fileSystem]?.count ?? 0) > 1 { sum.atMost += next.heldElsewhere }
         }
     }
 
     // MARK: Operations
 
     private func makeOperations() -> FileOperations {
+        let gate = ProgressGate()
         let operations = FileOperations(policy: policy, journal: journal) { [weak self] progress in
             // Reports arrive from the worker for every file; the screen needs far fewer.
-            guard ProgressGate.shared.shouldPass(progress) else { return }
+            guard gate.shouldPass(progress) else { return }
             Task { @MainActor in self?.progress = progress }
         }
         self.operations = operations
@@ -203,23 +281,37 @@ final class Basket {
 
     func moveToTrash() {
         guard !isBusy, !items.isEmpty else { return }
-        let files = items.map(\.file), operations = makeOperations()
-        let sizes = Dictionary(uniqueKeysWithValues: items.map { ($0.file.path, $0.size) })
+        let chosen = items, operations = makeOperations()
         work = .running("Moving to the Trash")
         Task {
-            let results = await FileOperations.onWorkerThread { operations.trash(files) }
+            let results = await FileOperations.onWorkerThread { operations.trash(chosen.map(\.file)) }
+            await remind(results, chosen: chosen)
             await finish(results, released: false)
-            let done = results.filter(\.isGone)
-            model?.trashReminder.add(done, sizes: sizes)
+            let count = results.count(where: \.isGone)
             // When everything worked, the reminder banner already says so.
-            if done.count < results.count {
+            if count < results.count {
                 show(
                     results,
-                    success: "Moved \(done.count.counted("item")) to the Trash",
+                    success: "Moved \(count.counted("item")) to the Trash",
                     detail: "Empty the Trash to get the space back."
                 )
             }
         }
+    }
+
+    /// Notes what's in the Trash before anything else, so quitting right now doesn't lose it.
+    private func remind(_ results: [OperationResult], chosen: [Item]) async {
+        let trashed = results.filter { result in
+            switch result.outcome {
+            case .trashed, .moved: true
+            default: false
+            }
+        }
+        guard !trashed.isEmpty else { return }
+        let paths = Set(trashed.map(\.item.path))
+        let selection = estimateInput(chosen.filter { paths.contains($0.file.path) })
+        let estimate = await inBackground { _ in Self.estimate(selection) }
+        model?.trashReminder.add(trashed, freeing: estimate)
     }
 
     func prepareDeletion() {
@@ -242,33 +334,22 @@ final class Basket {
         deletionPlan = nil
         guard !isBusy else { return }
         let operations = makeOperations()
-        let places = Set(plan.items.map { ($0.item.path as NSString).deletingLastPathComponent })
+        let folders = Set(plan.items.map { ($0.item.path as NSString).deletingLastPathComponent })
         work = .running("Deleting")
         Task {
-            let before = await Self.freeSpace(places)
+            let before = await inBackground { _ in FreeSpace(folders: folders) }
             let results = await FileOperations.onWorkerThread { operations.deletePermanently(plan) }
-            await finish(results, released: true)
             try? await Task.sleep(for: .milliseconds(600)) // macOS updates free space a moment later.
-            let freed = await Self.freeSpace(places) - before
-            let count = results.filter(\.isGone).count
-            show(
-                results + plan.problems,
-                success: "Deleted \(count.counted("item"))",
-                detail: freed > 1_000_000 ? "\(freed.formattedSize) more free space."
-                    : "Free space hasn't changed yet. Snapshots or copies may still be using it."
-            )
-        }
-    }
-
-    private nonisolated static func freeSpace(_ folders: Set<String>) async -> Int64 {
-        await Task.detached {
-            // Each drive once, however many folders were on it.
-            var seen: Set<FileSystemID> = []
-            return folders.reduce(0) { sum, folder in
-                guard let drive = Volume.fileSystem(at: folder), seen.insert(drive).inserted else { return sum }
-                return sum + (Volume.availableSpace(at: folder) ?? 0)
+            let freed = await inBackground { _ in before.gained() }
+            await finish(results, released: true)
+            let count = results.count(where: \.isGone)
+            let detail = switch freed {
+            case let freed? where freed > 1_000_000: "\(freed.formattedSize) more free space."
+            case .some: "Free space hasn't changed yet. Snapshots or copies may still be using it."
+            case nil: ""
             }
-        }.value
+            show(results + plan.problems, success: "Deleted \(count.counted("item"))", detail: detail)
+        }
     }
 
     func chooseDestination() {
@@ -304,7 +385,7 @@ final class Basket {
             if operations.wasCancelled { return }
             switch result {
             case let .failure(error):
-                report = Report(title: "Can't move there", detail: error.message, problems: [], isSuccess: false)
+                report = Report(title: "Can't move there", detail: error.message, isSuccess: false)
             case let .success(plan) where plan.items.isEmpty:
                 show(plan.problems, success: "", detail: "")
             case let .success(plan):
@@ -316,114 +397,170 @@ final class Basket {
     func confirmMove(_ plan: MovePlan) {
         movePlan = nil
         guard !isBusy else { return }
-        let operations = makeOperations()
-        let sizes = Dictionary(uniqueKeysWithValues: items.map { ($0.file.path, $0.size) })
-        work = .running(plan.isSameDrive ? "Moving" : "Copying and checking")
+        let chosen = items, operations = makeOperations()
+        work = .running(plan.copiedCount == 0 ? "Moving" : "Copying and checking")
         Task {
             let results = await FileOperations.onWorkerThread { operations.move(plan) }
+            await remind(results, chosen: chosen)
             await finish(results, released: false)
-            let done = results.filter(\.isGone)
-            let trashed = results.filter { if case .moved = $0.outcome { true } else { false } }
-            if !trashed.isEmpty { model?.trashReminder.add(trashed, sizes: sizes) }
+            await model?.showArrivals(in: plan.destination)
+            let copied = results.count { if case .moved = $0.outcome { true } else { false } }
+            let renamed = results.count { if case .movedOnSameDrive = $0.outcome { true } else { false } }
+            var detail: [String] = []
+            if copied > 0 {
+                detail
+                    .append("The copies were checked. The originals are in the Trash; empty it to get the space back.")
+            }
+            if renamed > 0 {
+                detail.append(copied > 0
+                    ? "\(renamed.counted("item")) stayed on the same drive, which frees no space."
+                    : "Moving within one drive doesn't free any space.")
+            }
             show(
                 results + plan.problems,
-                success: "Moved \(done.count.counted("item"))",
-                detail: trashed.isEmpty ? "Moving within one drive doesn't free any space."
-                    : "The copies were checked. The originals are in the Trash; empty it to get the space back."
+                success: "Moved \((copied + renamed).counted("item"))",
+                detail: detail.joined(separator: " ")
             )
         }
     }
 
+    /// Brings every scan up to date. The Basket stays busy until that's done, so quitting waits.
     private func finish(_ results: [OperationResult], released: Bool) async {
-        let gone = Set(results.filter(\.isGone).map(\.item.path))
-        let finished = items.filter { gone.contains($0.file.path) }
-        for (target, items) in Dictionary(grouping: finished, by: \.target) {
-            await model?.sessions[target]?.removeFromTree(items.map(\.node), released: released)
+        let gone = results.filter(\.isGone).map(\.item)
+        // Partly deleted or stuck aside: only reading the folder again tells what's left.
+        let uncertain = results.compactMap { result -> FileItem? in
+            switch result.outcome {
+            case .failed(.partlyDeleted), .failed(.leftAside): result.item
+            default: nil
+            }
         }
-        items.removeAll { gone.contains($0.file.path) }
-        work = nil
-        operations = nil
-        updateEstimate()
+        let paths = Set(gone.map(\.path))
+        for session in model?.sessions.values.map(\.self) ?? [] {
+            await session.remove(gone, released: released)
+            for item in uncertain {
+                if let tree = session.tree, let node = tree.node(for: item), let parent = tree.parent(node) {
+                    await session.rescanFolder(parent)
+                }
+            }
+        }
+        items.removeAll { paths.contains($0.file.path) }
         await model?.refreshVolumes()
+        await checkInterrupted()
+        operations = nil
+        work = nil
+        updateEstimate()
     }
 
     private func show(_ results: [OperationResult], success: String, detail: String) {
-        let problems = results.compactMap { result -> Report.Problem? in
-            let name = result.item.name.replacing(":", with: "/")
+        let problems = results.compactMap(Report.Problem.init)
+        let isAnyDone = results.contains(where: \.isGone)
+        let isAnyCopied = results.contains { if case .copied = $0.outcome { true } else { false } }
+        let isAnyPartial = results.contains { result in
             switch result.outcome {
-            case let .failed(error): return .init(name: name, message: error.message, path: result.item.path)
-            case let .copied(_, reason):
-                return .init(
-                    name: name,
-                    message: "Copied, but the original was kept. \(reason)",
-                    path: result.item.path
-                )
-            default: return nil
+            case .failed(.partlyDeleted), .failed(.leftAside): true
+            default: false
             }
         }
-        let anyDone = results.contains(where: \.isGone)
-        report = Report(
-            title: anyDone ? success : "Nothing was changed", detail: anyDone ? detail : "",
-            problems: problems, isSuccess: problems.isEmpty
-        )
-        if results.contains(where: { if case .copied = $0.outcome { true } else { false } }), !anyDone {
-            report?.title = "Copied, with the originals kept"
+        let title = if isAnyDone {
+            success
+        } else if isAnyPartial {
+            "This was only partly done"
+        } else if isAnyCopied {
+            "Copied, with the originals kept"
+        } else {
+            "Nothing was changed"
         }
+        report = Report(
+            title: title, detail: isAnyDone ? detail : "", problems: problems, isSuccess: problems.isEmpty
+        )
     }
 
     // MARK: Interrupted work
 
-    /// Items set aside or half-copied when the app last stopped.
-    private(set) var unfinished: [Journal.Unfinished] = []
-    /// The same, on drives that aren't connected.
-    private(set) var waitingDrives: [String] = []
-
-    func checkUnfinished() async {
-        guard !isBusy else { return }
-        let journal = journal
-        let work = await Task.detached { journal.unfinished() }.value
-        // A test run mustn't offer to touch real leftovers, nor the other way round.
-        unfinished = work.found
-            .filter { policy.refusal(forDestination: ($0.folder as NSString).deletingLastPathComponent) == nil }
-        waitingDrives = Array(Set(work.waiting.filter { $0.purpose == .deleting }.map(\.driveName))).sorted()
+    func checkInterrupted() async {
+        let journal = journal, policy = policy
+        let (found, waiting) = await inBackground { _ in
+            let work = journal.unfinished()
+            // A test run mustn't offer to touch real leftovers.
+            let allowed = work.found.filter {
+                policy.refusal(forDestination: ($0.folder as NSString).deletingLastPathComponent) == nil
+            }
+            return (allowed, work.waiting)
+        }
+        interruptedDeletes = found.filter { $0.entry.purpose == .deleting }
+        interruptedCopies = found.filter { $0.entry.purpose == .copying }
+        waitingDrives = Array(Set(waiting.filter { $0.purpose == .deleting }.map(\.driveName))).sorted()
     }
 
-    func resolveUnfinished() {
-        guard !isBusy, !unfinished.isEmpty else { return }
-        let list = unfinished, operations = makeOperations()
-        work = .running("Putting things back")
+    func putBackInterrupted() {
+        resolve(interruptedDeletes, title: "Putting things back") { operations, work throws(OperationError) in
+            try operations.putBack(work)
+        }
+    }
+
+    func discardInterruptedCopies() {
+        resolve(
+            interruptedCopies,
+            title: "Moving unfinished copies to the Trash"
+        ) { operations, work throws(OperationError) in
+            try operations.discardUnfinishedCopy(work)
+        }
+    }
+
+    private func resolve(
+        _ list: [Journal.Unfinished], title: String,
+        _ action: @escaping @Sendable (FileOperations, Journal.Unfinished) throws(OperationError) -> Void
+    ) {
+        guard !isBusy, !list.isEmpty else { return }
+        let operations = makeOperations()
+        work = .running(title)
         Task {
             let problems = await FileOperations.onWorkerThread {
                 list.compactMap { work -> Report.Problem? in
                     do throws(OperationError) {
-                        switch work.entry.purpose {
-                        case .deleting: try operations.putBack(work)
-                        case .copying: try operations.discardUnfinishedCopy(work)
-                        }
+                        try action(operations, work)
                         return nil
                     } catch {
                         return .init(name: work.entry.itemName, message: error.message, path: work.folder)
                     }
                 }
             }
-            work = nil
+            await checkInterrupted()
             self.operations = nil
+            work = nil
             if !problems.isEmpty {
-                report = Report(
-                    title: "Some items couldn't be put back",
-                    detail: "",
-                    problems: problems,
-                    isSuccess: false
-                )
+                report = Report(title: "Some items need your help", problems: problems, isSuccess: false)
             }
-            await checkUnfinished()
         }
+    }
+}
+
+/// Free space before an operation, to compare with afterwards.
+private nonisolated struct FreeSpace {
+    private var pools: [(folder: String, available: Int64)] = []
+
+    init(folders: Set<String>) {
+        var seen: Set<[Int64]> = []
+        for folder in folders.sorted() {
+            guard let space = Volume.capacityAndAvailable(at: folder) else { continue }
+            // Volumes that share one drive report the same numbers. Count that space once.
+            if seen.insert([space.capacity, space.available]).inserted { pools.append((folder, space.available)) }
+        }
+    }
+
+    /// Nil when it can't be measured, for example because the drive was disconnected.
+    func gained() -> Int64? {
+        var total: Int64 = 0
+        for pool in pools {
+            guard let now = Volume.availableSpace(at: pool.folder) else { return nil }
+            total += now - pool.available
+        }
+        return pools.isEmpty ? nil : total
     }
 }
 
 /// Lets through at most 15 progress reports a second, plus every change of phase.
 private final nonisolated class ProgressGate: @unchecked Sendable {
-    static let shared = ProgressGate()
     private let lock = NSLock()
     private var last = ContinuousClock.now
     private var phase: OperationProgress.Phase?

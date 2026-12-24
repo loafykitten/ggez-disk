@@ -69,6 +69,31 @@ struct LargestTests {
         #expect(result.map(tree.name) == ["A", "B"])
     }
 
+    @Test func looksPastItemsThatAreNotAllowed() {
+        let blocked = (0 ..< 6000).map { ("blocked/f\($0)", Int64(1000 + $0)) }
+        let tree = tree(blocked + [("ok/small", 5)])
+        var query = LargestQuery()
+        query.subject = .files
+        #expect(tree.largest(query) { tree.name($0) == "small" }.map(tree.name) == ["small"])
+    }
+
+    @Test func showAllIncludesToolFolderContents() {
+        let tree = tree([("web/node_modules/big/x", 500), ("web/node_modules/small/x", 10)])
+        #expect(folders(tree) == ["web/node_modules"])
+        #expect(folders(tree, all: true).contains("web/node_modules/big"))
+    }
+
+    @Test func partlyReadFoldersAreNotCalledOld() {
+        var tree = FileTree(rootPath: "/r")
+        let project = tree.appendChildren([item("project", folder: true)], to: 0)
+        let first = tree.appendChildren([item("old", 10, modified: 100), item("secret", folder: true)], to: project)
+        tree.setFlag(.unreadable, on: first + 1)
+        tree.refresh()
+        var query = LargestQuery()
+        query.unmodifiedSince = Date(timeIntervalSince1970: 5000)
+        #expect(tree.largest(query).isEmpty)
+    }
+
     @Test func equalFoldersComeInNameOrder() {
         let tree = tree([("c/x", 100), ("a/x", 100), ("b/x", 100)])
         #expect(folders(tree) == ["a", "b", "c"])
@@ -184,10 +209,14 @@ struct CleanupTests {
 
     @Test func installersOnlyInDownloads() {
         let tree = tree([
-            ("Downloads/App.dmg", 9 * mega), ("Downloads/photo.jpg", 9 * mega), ("Backups/System.dmg", 9 * mega),
+            ("Downloads/App.dmg", 9 * mega), ("Downloads/Setup.pkg", 9 * mega), ("Downloads/photo.jpg", 9 * mega), (
+                "Backups/System.dmg",
+                9 * mega
+            ),
             ("Downloads/sub/Other.pkg", 9 * mega),
         ])
-        #expect(ideas(tree)["installers"] == ["/Downloads/App.dmg"])
+        #expect(ideas(tree)["disk-images"] == ["/Downloads/App.dmg"])
+        #expect(ideas(tree)["installers"] == ["/Downloads/Setup.pkg"])
     }
 
     @Test func oldAndVirtualFiles() {
@@ -198,6 +227,28 @@ struct CleanupTests {
         #expect(found["old-files"] == ["/Movies/old.mov"])
         #expect(found["virtual-machines"] == ["/VM/Windows.vmwarevm"])
         #expect(ideas(tree([("Movies/new.mov", 200 * mega)]))["old-files"] == nil)
+    }
+
+    @Test func leavesAppsAndLibrariesAlone() {
+        let tree = tree(at: "/System/Volumes/Data", [
+            ("Applications/Chat.app/Contents/Resources/app/package.json", 1),
+            ("Applications/Chat.app/Contents/Resources/app/node_modules/x", 50 * mega),
+            ("Users/me/Tools/Other.app/Contents/Resources/package.json", 1),
+            ("Users/me/Tools/Other.app/Contents/Resources/node_modules/x", 50 * mega),
+            ("Users/me/Library/Application Support/Editor/ext/package.json", 1),
+            ("Users/me/Library/Application Support/Editor/ext/node_modules/x", 50 * mega),
+            ("Users/me/Code/web/package.json", 1), ("Users/me/Code/web/node_modules/x", 50 * mega),
+        ])
+        #expect(ideas(tree)["node-modules"] == ["/Users/me/Code/web/node_modules"])
+    }
+
+    @Test func simulatorsAreNeverOfferedElsewhere() {
+        let tree = tree(at: "/System/Volumes/Data", [
+            ("Users/me/Library/Developer/CoreSimulator/Devices/A/data/web/package.json", 1),
+            ("Users/me/Library/Developer/CoreSimulator/Devices/A/data/web/node_modules/x", 50 * mega),
+            ("Users/me/Library/Developer/CoreSimulator/Devices/A/data/vm.qcow2", 900 * mega),
+        ], modified: 1000)
+        #expect(Set(ideas(tree).keys) == ["simulators"])
     }
 
     @Test func nothingFoundInAnEmptyTree() {

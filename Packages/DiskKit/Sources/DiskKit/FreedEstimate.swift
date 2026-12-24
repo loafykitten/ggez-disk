@@ -16,6 +16,9 @@ public struct FreedEstimate: Sendable, Equatable {
     /// Some private sizes are unknown. They count as 0 in `atLeast`, so show "about `atMost`" instead.
     public var isApproximate = false
     public var hasUnreadable = false
+    /// Shared data counted as staying in use because not all of its copies are in this tree's
+    /// selection. When copies are selected in another scan of the same drive, it may come back.
+    public var heldElsewhere: Int64 = 0
 
     public init() {}
 
@@ -87,12 +90,14 @@ public extension FileTree {
                 count(link.node)
             } else if allocatedSizes[Int(link.node)] > 0 {
                 result.hasOutsideLinks = true
+                result.heldElsewhere += allocatedSizes[Int(link.node)]
             }
         }
         for family in clones.values {
             result.atLeast += family.privateSize
             // With the whole family selected the shared blocks may come back once, unless a
             // modified clone somewhere still uses them. macOS doesn't tell us which.
+            if family.found < family.total { result.heldElsewhere += max(0, family.largest - family.privateSize) }
             result.atMost += family.found >= family.total ? max(family.largest, family.privateSize) : family.privateSize
         }
         return result

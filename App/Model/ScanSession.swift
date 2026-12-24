@@ -1,4 +1,5 @@
 import DiskKit
+import FileOps
 import Foundation
 import Observation
 
@@ -21,8 +22,17 @@ nonisolated enum ScanTarget: Hashable, Identifiable {
 /// Shares one tree between views without copying its arrays around.
 final nonisolated class TreeSnapshot: Sendable {
     let tree: FileTree
-    init(_ tree: FileTree) {
+    /// The scan this came from. Item IDs mean nothing in the results of any other scan.
+    let scan: UUID
+
+    init(_ tree: FileTree, scan: UUID) {
         self.tree = tree
+        self.scan = scan
+    }
+
+    /// The ID is safe to use: it's from this scan and the item is still there.
+    func isCurrent(_ node: NodeID, from scan: UUID) -> Bool {
+        scan == self.scan && Int(node) < tree.count && !tree.isRemoved(node)
     }
 }
 
@@ -43,6 +53,11 @@ final class ScanSession: Identifiable {
         }
     }
 
+    struct Preview {
+        var tree: TreeSnapshot
+        var layout: SunburstLayout
+    }
+
     let target: ScanTarget
     var volume: Volume?
     private(set) var phase = Phase.idle
@@ -53,48 +68,68 @@ final class ScanSession: Identifiable {
     private(set) var revision = 0
     /// The folder on screen. Follows `current` a moment later, once its chart is ready.
     private(set) var contents: FolderContents?
-    private(set) var preview: (tree: TreeSnapshot, layout: SunburstLayout)?
+    private(set) var preview: Preview?
     private(set) var isRescanning = false
+    /// Folders the user might care about that couldn't be read.
+    private(set) var unreadableCount = 0
+    var hidesUnreadableNotice = false
     var notice: String?
 
     var tab = Tab.browse {
-        didSet { if tab != oldValue { searchText = "" } }
+        didSet {
+            guard tab != oldValue else { return }
+            searchText = ""
+            // A selection the user can't see must not be acted on.
+            selection = []
+        }
     }
 
     var selection: Set<NodeID> = []
     var hovered: NodeID?
     var showsAllRows = false {
-        didSet { refreshContents() }
+        didSet { if showsAllRows != oldValue { refreshContents() } }
     }
 
     private(set) var current = FileTree.root
     private(set) var backStack: [NodeID] = []
     private(set) var forwardStack: [NodeID] = []
 
-    /// Called after a scan or rescan, when sizes and items may have changed.
-    @ObservationIgnored var onTreeReplaced: () -> Void = {}
-
     // MARK: Finding
 
     var searchText = "" {
-        didSet { if searchText != oldValue { search() } }
+        didSet {
+            guard searchText != oldValue else { return }
+            selection = []
+            search()
+        }
     }
 
     var isSearching = false
     private(set) var searchResult: SearchResult?
     var largestQuery = LargestQuery() {
-        didSet { if largestQuery != oldValue { findLargest() } }
+        didSet {
+            guard largestQuery != oldValue else { return }
+            selection = []
+            findLargest()
+        }
     }
 
     private(set) var largest: [NodeID]?
     private(set) var ideas: [CleanupIdea]?
-    @ObservationIgnored var isAllowed: @Sendable (String) -> Bool = { _ in true }
 
-    private var searchTask: Task<Void, Never>?
-    private var largestTask: Task<Void, Never>?
-    private var ideasTask: Task<Void, Never>?
-    private var scanner: DiskScanner?
-    private var contentsTask: Task<Void, Never>?
+    /// Whether the user could do something with the item at a path.
+    @ObservationIgnored var isAllowed: @Sendable (String) -> Bool = { _ in true }
+    /// Called after a scan or rescan, when sizes and items may have changed.
+    @ObservationIgnored var onTreeReplaced: () -> Void = {}
+
+    @ObservationIgnored private var scanner: DiskScanner?
+    @ObservationIgnored private var rescanner: DiskScanner?
+    /// Identifies the latest scan, so a slow earlier one can't overwrite it.
+    @ObservationIgnored private var scanID = UUID()
+    @ObservationIgnored private var contentsTask: Task<Void, Never>?
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var largestTask: Task<Void, Never>?
+    @ObservationIgnored private var ideasTask: Task<Void, Never>?
 
     init(target: ScanTarget, volume: Volume? = nil) {
         self.target = target
@@ -117,8 +152,8 @@ final class ScanSession: Identifiable {
 
     func startScan() {
         guard !isScanning, !isRescanning else { return }
-        let volume = volume
-        let path = target.path
+        let volume = volume, path = target.path, id = UUID()
+        scanID = id
         phase = .scanning
         progress = ScanProgress()
         elapsed = 0
@@ -127,14 +162,13 @@ final class ScanSession: Identifiable {
         Task {
             // Opening the starting folder can block on a slow drive.
             let made = await Task.detached { Self.makeScanner(volume: volume, path: path) }.value
+            guard scanID == id, isScanning else { return }
             switch made {
             case let .failure(error):
                 phase = .failed(Self.describe(error))
             case let .success(scanner):
-                guard isScanning else { return }
                 self.scanner = scanner
-                await run(scanner, volume: volume)
-                self.scanner = nil
+                await run(scanner, volume: volume, id: id)
             }
         }
     }
@@ -148,117 +182,172 @@ final class ScanSession: Identifiable {
         }
     }
 
-    private func run(_ scanner: DiskScanner, volume: Volume?) async {
+    private func run(_ scanner: DiskScanner, volume: Volume?, id: UUID) async {
         let started = Date.now
         let ticker = Task {
             while !Task.isCancelled {
                 let update = await Task.detached {
-                    let tree = TreeSnapshot(scanner.preview())
-                    return (scanner.progress, tree, SunburstLayout(tree: tree.tree, root: FileTree.root))
+                    let tree = TreeSnapshot(scanner.preview(), scan: id)
+                    let layout = SunburstLayout(tree: tree.tree, root: FileTree.root)
+                    return (scanner.progress, Preview(tree: tree, layout: layout))
                 }.value
-                guard !Task.isCancelled else { return }
-                progress = update.0
-                preview = (update.1, update.2)
+                guard !Task.isCancelled, scanID == id else { return }
+                (progress, preview) = update
                 elapsed = Date.now.timeIntervalSince(started)
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
-        var result = await scanner.run()
+        let result = await scanner.run()
         ticker.cancel()
-        if let volume, result.outcome == .complete {
-            // Read the used space again: it may have changed since the drive was listed.
-            result = await Task.detached { [result] in
-                var result = result
-                let fresh = Volume(url: URL(filePath: volume.mountPath, directoryHint: .isDirectory)) ?? volume
-                VolumeScan.account(for: fresh, in: &result.tree)
-                return result
-            }.value
-        }
+        let finished = await Task.detached { () -> (FileTree, Int) in
+            var tree = result.tree
+            if let volume, result.outcome == .complete { Self.account(volume, in: &tree) }
+            return (tree, tree.notableUnreadableCount)
+        }.value
+        guard scanID == id else { return }
+        self.scanner = nil
         progress = result.progress
+        unreadableCount = finished.1
+        hidesUnreadableNotice = false
         elapsed = Date.now.timeIntervalSince(started)
-        let oldPath = tree?.path(current)
-        replaceTree(result.tree)
-        // A rescan keeps the user where they were, if that folder still exists.
-        current = oldPath.flatMap { result.tree.node(at: $0) } ?? FileTree.root
+
+        let tree = finished.0
+        let oldPath = self.tree?.path(current)
+        // Everything that refers to items by ID belongs to the old scan. Drop it in the same
+        // step, before any view can look those IDs up in the new results.
+        contents = nil
+        largest = nil
+        ideas = nil
+        searchResult = nil
         backStack = []
         forwardStack = []
         selection = []
         hovered = nil
+        // A rescan keeps the user where they were, if that folder still exists.
+        current = oldPath.flatMap { tree.node(at: $0) }.flatMap { tree.isDirectory($0) ? $0 : nil } ?? FileTree.root
+        publish(TreeSnapshot(tree, scan: id))
         phase = .finished(result.outcome)
-        refreshContents()
         onTreeReplaced()
     }
 
+    /// Reads the used space again, because it may have changed since the drive was listed.
+    private nonisolated static func account(_ volume: Volume, in tree: inout FileTree) {
+        let fresh = Volume(url: URL(filePath: volume.mountPath, directoryHint: .isDirectory)) ?? volume
+        VolumeScan.account(for: fresh, in: &tree)
+    }
+
     func cancelScan() {
-        scanner?.cancel()
-        if scanner == nil, isScanning { phase = .idle }
+        rescanner?.cancel()
+        if let scanner {
+            scanner.cancel()
+        } else if isScanning {
+            // Still opening the drive. The scan is dropped as soon as that returns.
+            scanID = UUID()
+            phase = snapshot == nil ? .idle : .finished(.complete)
+        }
     }
 
     /// Reads one folder again and swaps it into the existing results.
     func rescan(_ node: NodeID) {
-        guard let tree, !isScanning, !isRescanning else { return }
         if node == FileTree.root { return startScan() }
-        isRescanning = true
-        let path = tree.path(node)
-        Task {
-            defer { isRescanning = false }
-            let fresh = await Task.detached { () -> FileTree? in
-                guard let result = try? DiskScanner(path: path).runBlocking(), result.outcome == .complete
-                else { return nil }
-                return result.tree
-            }.value
-            guard let fresh else {
-                notice = "Couldn't rescan that folder. It may have been moved or deleted."
-                return
-            }
-            let isDone = await changeTree { tree in
-                (try? tree.graft(fresh, at: node)) != nil
-            }
-            guard isDone else {
-                notice = "That folder was replaced since the scan. Scan the drive again to see the changes."
-                return
-            }
-            settle()
-            onTreeReplaced()
-        }
+        Task { await rescanFolder(node) }
     }
 
-    /// Takes items out of the results after they were moved, trashed or deleted.
-    func removeFromTree(_ nodes: [NodeID], released: Bool) async {
-        guard !nodes.isEmpty else { return }
-        let isDone = await changeTree { tree in
+    func rescanFolder(_ node: NodeID) async {
+        guard let snapshot, !isScanning, !isRescanning, snapshot.isCurrent(node, from: snapshot.scan) else { return }
+        isRescanning = true
+        defer {
+            isRescanning = false
+            rescanner = nil
+        }
+        let path = snapshot.tree.path(node), scan = snapshot.scan
+        let made = await Task.detached { Self.makeScanner(volume: nil, path: path) }.value
+        guard case let .success(scanner) = made else {
+            notice = "Couldn't rescan that folder. It may have been moved or deleted."
+            return
+        }
+        rescanner = scanner
+        let result = await scanner.run()
+        guard result.outcome == .complete else { return }
+        let isDone = await changeTree { snapshot, tree in
+            // Folder IDs survive changes within one scan, but not a whole new scan.
+            guard snapshot.isCurrent(node, from: scan) else { return false }
+            return (try? tree.graft(result.tree, at: node)) != nil
+        }
+        guard isDone else {
+            notice = "That folder was replaced since the scan. Scan again to see the changes."
+            return
+        }
+        onTreeReplaced()
+    }
+
+    /// Takes items out of the results after they were moved, trashed or deleted, whichever scan
+    /// they were chosen in.
+    func remove(_ files: [FileItem], released: Bool) async {
+        guard let tree, !files.isEmpty else { return }
+        let root = PathMapper.system.finderPath(tree.rootPath)
+        let isRootGone = files.contains { file in
+            let path = PathMapper.system.finderPath(file.path)
+            return file.fileSystem == tree.fileSystem && (root == path || root.hasPrefix(path + "/"))
+        }
+        if isRootGone {
+            scanID = UUID()
+            snapshot = nil
+            contents = nil
+            phase = .failed("This folder was moved or removed.")
+            return
+        }
+        _ = await changeTree { _, tree in
+            let nodes = files.compactMap { tree.node(for: $0) }
+            guard !nodes.isEmpty else { return false }
             tree.remove(nodes, released: released)
             return true
         }
-        if isDone { settle() }
     }
 
     /// Changes a copy of the tree in the background and swaps it in. Starts over if something else
     /// changed the tree meanwhile, so neither change is lost.
-    private func changeTree(_ change: @escaping @Sendable (inout FileTree) -> Bool) async -> Bool {
+    private func changeTree(_ change: @escaping @Sendable (TreeSnapshot, inout FileTree) -> Bool) async -> Bool {
         while let snapshot {
             let start = revision
+            // Without a complete scan there is nothing to compare the used space with.
+            let volume = phase == .finished(.complete) ? volume : nil
             let changed = await Task.detached { () -> FileTree? in
                 var tree = snapshot.tree
-                return change(&tree) ? tree : nil
+                guard change(snapshot, &tree) else { return nil }
+                if let volume { Self.account(volume, in: &tree) }
+                return tree
             }.value
             guard let changed else { return false }
             if revision == start {
-                replaceTree(changed)
+                publish(TreeSnapshot(changed, scan: snapshot.scan))
                 return true
             }
         }
         return false
     }
 
-    private func replaceTree(_ tree: FileTree) {
-        snapshot = TreeSnapshot(tree)
+    private func publish(_ snapshot: TreeSnapshot) {
+        self.snapshot = snapshot
         revision += 1
         preview = nil
+        let tree = snapshot.tree
+        // Leave folders that no longer exist, and forget dead selections.
+        while tree.isRemoved(current), let parent = tree.parent(current) {
+            current = parent
+        }
+        backStack.removeAll(where: tree.isRemoved)
+        forwardStack.removeAll(where: tree.isRemoved)
+        selection = selection.filter { !tree.isRemoved($0) }
+        largest?.removeAll(where: tree.isRemoved)
+        hovered = nil
+        refreshContents()
         findLargest()
         findIdeas()
         search()
     }
+
+    // MARK: Finding
 
     private func search() {
         searchTask?.cancel()
@@ -266,51 +355,38 @@ final class ScanSession: Identifiable {
             searchResult = nil
             return
         }
-        let text = searchText
+        let text = searchText, start = revision
         searchTask = Task {
             // Wait for a pause in typing.
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            let found = await Task.detached { snapshot.tree.search(text) }.value
-            if !Task.isCancelled { searchResult = found }
+            let found = await inBackground { flag in snapshot.tree.search(text, isCancelled: { flag.isSet }) }
+            if !Task.isCancelled, revision == start { searchResult = found }
         }
     }
 
     private func findLargest() {
         largestTask?.cancel()
         guard let snapshot else { return }
-        let query = largestQuery, isAllowed = isAllowed
+        let query = largestQuery, isAllowed = isAllowed, start = revision
         largestTask = Task {
-            let found = await Task.detached {
-                snapshot.tree.largest(query) { isAllowed(snapshot.tree.path($0)) }
-            }.value
-            if !Task.isCancelled { largest = found }
+            let found = await inBackground { flag in
+                snapshot.tree.largest(query) { isAllowed(snapshot.tree.path($0)) } isCancelled: { flag.isSet }
+            }
+            if !Task.isCancelled, revision == start { largest = found }
         }
     }
 
     private func findIdeas() {
         ideasTask?.cancel()
         guard let snapshot else { return }
-        let isAllowed = isAllowed
+        let isAllowed = isAllowed, start = revision
         ideasTask = Task {
-            let found = await Task.detached {
+            let found = await inBackground { _ in
                 CleanupIdea.find(in: snapshot.tree) { isAllowed(snapshot.tree.path($0)) }
-            }.value
-            if !Task.isCancelled { ideas = found }
+            }
+            if !Task.isCancelled, revision == start { ideas = found }
         }
-    }
-
-    /// After the tree changed: leave folders that no longer exist and forget dead selections.
-    private func settle() {
-        guard let tree else { return }
-        while tree.isRemoved(current), let parent = tree.parent(current) {
-            current = parent
-        }
-        backStack.removeAll(where: tree.isRemoved)
-        forwardStack.removeAll(where: tree.isRemoved)
-        selection = selection.filter { !tree.isRemoved($0) }
-        hovered = nil
-        refreshContents()
     }
 
     // MARK: Moving around
@@ -326,12 +402,17 @@ final class ScanSession: Identifiable {
     func reveal(_ node: NodeID) {
         guard let tree else { return }
         tab = .browse
+        searchText = ""
         if let parent = tree.parent(node), parent != current {
             backStack.append(current)
             forwardStack = []
             show(parent)
         }
         selection = [node]
+        // It may be too small to be among the rows shown at first.
+        if let contents, contents.folder == current, contents.hiddenCount > 0, !contents.rows.contains(node) {
+            showsAllRows = true
+        }
     }
 
     var canGoUp: Bool {
@@ -365,15 +446,19 @@ final class ScanSession: Identifiable {
     }
 
     private func refreshContents() {
-        guard let snapshot else { return }
-        let folder = current, showAll = showsAllRows, revision = revision
         contentsTask?.cancel()
+        guard let snapshot else { return }
+        let folder = current, showAll = showsAllRows, start = revision
         contentsTask = Task {
-            let made = await Task.detached {
+            let made = await inBackground { _ in
                 FolderContents(tree: snapshot.tree, folder: folder, showAll: showAll)
-            }.value
-            guard !Task.isCancelled, self.revision == revision, current == folder else { return }
+            }
+            guard !Task.isCancelled, revision == start, current == folder else { return }
             contents = made
+            // Something selected from the chart that isn't among the first rows.
+            if made.hiddenCount > 0, let node = selection.first, selection.count == 1,
+               snapshot.tree.parent(node) == folder, !made.rows.contains(node)
+            { showsAllRows = true }
         }
     }
 
@@ -388,5 +473,15 @@ final class ScanSession: Identifiable {
         case .cannotPreventDownloads:
             "macOS didn't allow scanning without downloading iCloud files, so nothing was scanned."
         }
+    }
+}
+
+nonisolated extension FileTree {
+    /// The same item in this tree, matched by location, drive, ID and kind.
+    func node(for file: FileItem) -> NodeID? {
+        guard file.fileSystem == fileSystem, let node = node(atFinderPath: file.path),
+              fileID(node) == file.fileID, kind(node) == file.kind
+        else { return nil }
+        return node
     }
 }

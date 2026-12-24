@@ -147,7 +147,24 @@ public extension FileTree {
 
     /// The biggest folders or files anywhere in the scan. `isAllowed` leaves out items the user
     /// couldn't act on anyway; what's inside them is still considered.
-    func largest(_ query: LargestQuery, isAllowed: (NodeID) -> Bool = { _ in true }) -> [NodeID] {
+    func largest(
+        _ query: LargestQuery, isAllowed: (NodeID) -> Bool = { _ in true }, isCancelled: () -> Bool = { false }
+    ) -> [NodeID] {
+        // More than needed, because some may turn out not to be allowed. If too many aren't, look deeper.
+        var depth = max(5000, query.limit * 10)
+        while true {
+            let candidates = largestCandidates(query, limit: depth, isCancelled: isCancelled)
+            var result: [NodeID] = []
+            for node in candidates.sorted(in: self) where isAllowed(node) {
+                result.append(node)
+                if result.count == query.limit { break }
+            }
+            if result.count == query.limit || !candidates.isTruncated || isCancelled() { return result }
+            depth *= 20
+        }
+    }
+
+    private func largestCandidates(_ query: LargestQuery, limit: Int, isCancelled: () -> Bool) -> BiggestItems {
         let cutoff = query.unmodifiedSince.map { UInt32(clamping: Int64($0.timeIntervalSince1970)) }
         let wantsFolders = query.subject == .folders
         let extensions = query.category.flatMap { FileCategory.extensions[$0] }
@@ -155,9 +172,9 @@ public extension FileTree {
         // Marks folders whose contents are left out: packages, for folders also tool folders, and
         // everything inside those. Decided once per folder rather than for each item in it.
         var concealsContents = [Bool](repeating: false, count: count)
-        // More than needed, because some may turn out not to be allowed.
-        var candidates = BiggestItems(limit: max(5000, query.limit * 10))
+        var candidates = BiggestItems(limit: limit)
         for index in 1 ..< max(1, count) {
+            if index & 0xFFFF == 0, isCancelled() { break }
             let node = NodeID(index)
             if flags[index].contains(.removed) { continue }
             let isFolder = kinds[index] == .directory
@@ -165,9 +182,13 @@ public extension FileTree {
                 concealsContents[index] = isFolder
                 continue
             }
-            if isFolder { concealsContents[index] = hidesContents(node, forFolders: wantsFolders) }
+            if isFolder, !(wantsFolders && query.includesWrappers) {
+                concealsContents[index] = hidesContents(node, forFolders: wantsFolders)
+            }
             guard kinds[index] != .synthetic, totals[index] > 0, totals[index] >= query.minimumSize else { continue }
-            if let cutoff, newest[index] == 0 || newest[index] >= cutoff { continue }
+            // With part of a folder unread, there's no telling how recently it changed.
+            if let cutoff,
+               newest[index] == 0 || newest[index] >= cutoff || flags[index].contains(.incomplete) { continue }
             if wantsFolders {
                 guard isFolder, !flags[index].contains(.mountPoint) else { continue }
                 if !query.includesWrappers, isWrapper(node) { continue }
@@ -178,16 +199,14 @@ public extension FileTree {
             }
             candidates.add(node, in: self)
         }
-        var result: [NodeID] = []
-        for node in candidates.sorted(in: self) where isAllowed(node) {
-            result.append(node)
-            if result.count == query.limit { break }
-        }
-        return result
+        return candidates
     }
 
     private func hidesContents(_ node: NodeID, forFolders: Bool) -> Bool {
-        isPackage(node) || (forFolders && isToolFolder(node))
+        if isPackage(node) { return true }
+        guard isToolFolder(node) else { return false }
+        // What's in the Trash can't be collected, so it would only crowd out what can.
+        return forFolders || [".Trash", ".Trashes"].contains(rawName(node))
     }
 
     /// Nearly everything in this folder is one subfolder, which is the interesting one.
@@ -202,10 +221,16 @@ public extension FileTree {
 }
 
 /// Keeps the biggest items seen, without holding on to or sorting all the others.
-private struct BiggestItems {
+struct BiggestItems {
     let limit: Int
     private(set) var nodes: [NodeID] = []
     private var threshold: Int64 = .min
+    /// Some items were dropped, so asking for more might find more.
+    var isTruncated: Bool {
+        hasDropped || nodes.count > limit
+    }
+
+    private var hasDropped = false
 
     init(limit: Int) {
         self.limit = limit
@@ -214,13 +239,17 @@ private struct BiggestItems {
 
     mutating func add(_ node: NodeID, in tree: FileTree) {
         // Ties at the threshold stay in, because names decide between them.
-        guard tree.totals[Int(node)] >= threshold else { return }
+        guard tree.totals[Int(node)] >= threshold else {
+            hasDropped = true
+            return
+        }
         nodes.append(node)
         if nodes.count >= limit * 4 { trim(in: tree) }
     }
 
     private mutating func trim(in tree: FileTree) {
         nodes = Array(tree.sortedBySize(nodes).prefix(limit))
+        hasDropped = true
         threshold = nodes.last.map { tree.totals[Int($0)] } ?? .min
     }
 

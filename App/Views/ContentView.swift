@@ -91,7 +91,11 @@ private struct WindowPlacer: NSViewRepresentable {
             isPlaced = true
             Task { @MainActor in
                 let area = screen.visibleFrame
-                let size = NSSize(width: min(1240, area.width - 40), height: min(800, area.height - 40))
+                let wanted = LaunchOptions.current.windowSize ?? CGSize(width: 1240, height: 800)
+                let size = NSSize(
+                    width: min(wanted.width, area.width - 40),
+                    height: min(wanted.height, area.height - 40)
+                )
                 window.setFrame(NSRect(
                     x: area.midX - size.width / 2, y: area.midY - size.height / 2, width: size.width,
                     height: size.height

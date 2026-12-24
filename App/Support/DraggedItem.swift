@@ -8,9 +8,12 @@ nonisolated struct DraggedItem: Codable, Transferable {
     var path: String
     var isVolume: Bool
     var node: NodeID
+    /// The item ID only means something in this scan, in this running app.
+    var scan: UUID
 
-    init(node: NodeID, target: ScanTarget) {
+    init(node: NodeID, target: ScanTarget, scan: UUID) {
         self.node = node
+        self.scan = scan
         path = target.path
         isVolume = if case .volume = target { true } else { false }
     }

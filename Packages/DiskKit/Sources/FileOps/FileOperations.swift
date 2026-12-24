@@ -133,15 +133,17 @@ public final class FileOperations: Sendable {
 
     /// Items inside another selected item go along with it.
     static func withoutNested(_ items: [FileItem]) -> [FileItem] {
-        let paths = Set(items.map(\.path))
+        let spelling = PathMapper.system.finderPath
+        let paths = Set(items.map { spelling($0.path) })
         var seen: Set<String> = []
         return items.filter { item in
-            var parent = item.parent
+            let path = spelling(item.path)
+            var parent = (path as NSString).deletingLastPathComponent
             while parent.count > 1 {
                 if paths.contains(parent) { return false }
                 parent = (parent as NSString).deletingLastPathComponent
             }
-            return seen.insert(item.path).inserted
+            return seen.insert(path).inserted
         }
     }
 

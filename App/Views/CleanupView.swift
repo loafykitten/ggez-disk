@@ -81,6 +81,7 @@ private struct IdeaCard: View {
     let tree: FileTree
     let idea: CleanupIdea
     @State private var isExpanded = false
+    @State private var showsAll = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -114,11 +115,15 @@ private struct IdeaCard: View {
         .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 14))
     }
 
+    private var isCollectable: Bool {
+        idea.safety != .information
+    }
+
     @ViewBuilder private var action: some View {
         if idea.id == "trash" {
             Button("Open Trash") { TrashReminder.openTrash() }
         } else if idea.safety != .information {
-            let left = idea.nodes.filter { !model.basket.contains($0, in: session.target) }
+            let left = idea.nodes.filter { !model.basket.contains($0, in: session) }
             Button(left.isEmpty ? "In the Basket" : idea.nodes.count == 1 ? "Add to Basket" : "Add All to Basket") {
                 model.basket.add(left, from: session)
             }
@@ -128,14 +133,19 @@ private struct IdeaCard: View {
 
     private var items: some View {
         VStack(spacing: 0) {
-            ForEach(idea.nodes.prefix(12), id: \.self) { node in
-                FlatItemRow(session: session, tree: tree, node: node)
-                    .contextMenu { ItemMenu(session: session, tree: tree, nodes: [node], quickLook: .constant(nil)) }
+            ForEach(showsAll ? idea.nodes : Array(idea.nodes.prefix(12)), id: \.self) { node in
+                FlatItemRow(session: session, tree: tree, node: node, isCollectable: isCollectable)
+                    .contextMenu {
+                        ItemMenu(
+                            session: session, tree: tree, nodes: [node], quickLook: .constant(nil),
+                            isCollectable: isCollectable
+                        )
+                    }
                     .onTapGesture(count: 2) { session.reveal(node) }
             }
-            if idea.nodes.count > 12 {
-                Text("and \((idea.nodes.count - 12).formatted()) more").font(.callout).foregroundStyle(.secondary)
-                    .padding(.top, 6)
+            if !showsAll, idea.nodes.count > 12 {
+                Button("Show all \(idea.nodes.count.formatted())") { showsAll = true }
+                    .buttonStyle(.link).padding(.top, 6)
             }
         }
         .padding(.leading, 46)

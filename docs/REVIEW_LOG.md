@@ -61,3 +61,18 @@ Threat model: other programs changing files at a bad moment, crashes, power loss
 | Reading back through the cache | **Fixed.** Refused if the drive can't bypass it |
 | Same-drive move: re-check for mounts and iCloud | **Rejected.** The policy check already runs again at execution and refuses mounts; a rename needs no download |
 | Slow comparison of large folders | **Fixed** |
+
+## M2, M3, M5, M6: the app (`1f28076`), 31 findings, all addressed
+
+| Area | Fix |
+|---|---|
+| **Wrong item after a rescan** (5 findings): old IDs used in new results, drags, retried removals, a different drive with the same name | Every ID carries the scan it came from. The Basket finds items again by location, drive, file ID and kind, and drops anything that isn't an exact match |
+| **Unseen selections** collected with ⌘⌫ | Changing tab, filter or search clears the selection |
+| **Cleanup rules** (4): packages inside apps, disk images that may be personal, simulator files, only 12 of many items shown | Apps and libraries are skipped, disk images moved to "Look before you remove", simulators can't be collected, "Show all" button |
+| **Several scans of the same files** (3): aliases, shared storage, stale results | One spelling for locations, wider range when copies are split between scans, every scan updated after an operation |
+| **Test lock** could be swallowed by another option | Options never consume the next option |
+| **Numbers** (4): Trash reminder, free space on shared drives, drive totals after changes, unreadable folders | Reminder shows what really comes back, shared space measured once, totals recomputed, unknown shown as unknown |
+| **Reports** (3): partial deletes, moves across several drives, interrupted copies | Worded separately, and the affected folder is read again |
+| **Timing** (6): overlapping scans, rescans that couldn't be cancelled, quitting before notes were saved, work continuing after being replaced, slow checks on the main thread | Scan identity checks, cancellable work, Basket busy until everything is saved, checks in the background |
+| **Largest** (4): age filter with unread folders, blocked items crowding out allowed ones, "Show all folders", sorting on the main thread | Fixed, with tests |
+| **Chart** (2): clicks during a zoom, selected files not visible in the list | Clicks wait for the zoom, the list opens the right folder and scrolls |

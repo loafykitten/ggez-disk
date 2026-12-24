@@ -52,8 +52,8 @@ struct BrowseView: View {
             } else {
                 SunburstView(
                     snapshot: snapshot, layout: contents.layout, revision: session.revision,
-                    hovered: $session.hovered, canGoUp: session.canGoUp, target: session.target,
-                    onOpen: { session.open($0) }, onSelect: { session.selection = [$0] }, onUp: { session.goUp() }
+                    hovered: $session.hovered, canGoUp: session.canGoUp, drag: { session.dragged($0) },
+                    onOpen: { session.open($0) }, onSelect: { session.reveal($0) }, onUp: { session.goUp() }
                 )
                 .frame(maxWidth: 760, maxHeight: 760)
             }
@@ -118,44 +118,63 @@ struct ItemList: View {
         @Bindable var session = session
         VStack(spacing: 0) {
             header
-            List(selection: $session.selection) {
-                ForEach(Array(contents.rows.enumerated()), id: \.element) { index, node in
-                    ItemRow(
-                        session: session, tree: tree, node: node, share: share(node), color: color(node, index)
-                    )
-                    .listRowSeparator(.hidden)
-                }
-                if contents.hiddenCount > 0 {
-                    Button {
-                        session.showsAllRows = true
-                    } label: {
-                        HStack {
-                            Text("Show \(contents.hiddenCount.counted("smaller item"))")
-                            Spacer()
-                            Text(contents.hiddenSize.formattedSize).monospacedDigit().foregroundStyle(.secondary)
-                        }
+            ScrollViewReader { scroll in
+                List(selection: $session.selection) {
+                    ForEach(Array(contents.rows.enumerated()), id: \.element) { index, node in
+                        ItemRow(
+                            session: session, tree: tree, node: node, share: share(node), color: color(node, index)
+                        )
+                        .listRowSeparator(.hidden)
                     }
-                    .buttonStyle(.link)
-                    .padding(.vertical, 6)
+                    if contents.hiddenCount > 0 {
+                        Button {
+                            session.showsAllRows = true
+                        } label: {
+                            HStack {
+                                Text("Show \(contents.hiddenCount.counted("smaller item"))")
+                                Spacer()
+                                Text(contents.hiddenSize.formattedSize).monospacedDigit().foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.link)
+                        .padding(.vertical, 6)
+                    }
                 }
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+                .contextMenu(forSelectionType: NodeID.self) { nodes in
+                    ItemMenu(session: session, tree: tree, nodes: Array(nodes), quickLook: $quickLook)
+                } primaryAction: { nodes in
+                    if nodes.count == 1, let node = nodes.first { open(node) }
+                }
+                .onKeyPress(.space) {
+                    guard let node = session.selection.first, tree.kind(node) != .synthetic else { return .ignored }
+                    quickLook = quickLook == nil ? URL(filePath: tree.path(node)) : nil
+                    return .handled
+                }
+                .quickLookPreview($quickLook)
+                .onChange(of: contents.rows, initial: true) { scrollToSelection(scroll) }
+                .onChange(of: session.selection) { scrollToSelection(scroll) }
             }
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
-            .contextMenu(forSelectionType: NodeID.self) { nodes in
-                ItemMenu(session: session, tree: tree, nodes: Array(nodes), quickLook: $quickLook)
-            } primaryAction: { nodes in
-                if nodes.count == 1, let node = nodes.first { open(node) }
-            }
-            .onKeyPress(.space) {
-                guard let node = session.selection.first, tree.kind(node) != .synthetic else { return .ignored }
-                quickLook = quickLook == nil ? URL(filePath: tree.path(node)) : nil
-                return .handled
-            }
-            .quickLookPreview($quickLook)
             .overlay {
-                if contents.rows.isEmpty { ContentUnavailableView("This folder is empty", systemImage: "folder") }
+                if contents.rows.isEmpty {
+                    if tree.flags(contents.folder).contains(.unreadable) {
+                        ContentUnavailableView(
+                            "Couldn't read this folder", systemImage: "lock",
+                            description: Text("There may be more in here than GGEZ Disk can see.")
+                        )
+                    } else {
+                        ContentUnavailableView("This folder is empty", systemImage: "folder")
+                    }
+                }
             }
         }
+    }
+
+    /// Brings something chosen in the chart into view.
+    private func scrollToSelection(_ scroll: ScrollViewProxy) {
+        guard session.selection.count == 1, let node = session.selection.first, session.hovered != node else { return }
+        withAnimation(.smooth(duration: 0.25)) { scroll.scrollTo(node) }
     }
 
     private var header: some View {
@@ -238,10 +257,7 @@ struct ItemRow: View {
         .onHover { inside in
             if inside { session.hovered = node } else if session.hovered == node { session.hovered = nil }
         }
-        .modifier(DragSource(item: tree.kind(node) == .synthetic ? nil : DraggedItem(
-            node: node,
-            target: session.target
-        )))
+        .modifier(DragSource(item: tree.kind(node) == .synthetic ? nil : session.dragged(node)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(tree.name(node)), \(tree.shownSize(node))")
     }
@@ -278,11 +294,17 @@ struct ItemRow: View {
 }
 
 /// Lets an item be dragged to the Basket. Things like "macOS" can't be.
-private struct DragSource: ViewModifier {
+struct DragSource: ViewModifier {
     let item: DraggedItem?
 
     func body(content: Content) -> some View {
         if let item { content.draggable(item) } else { content }
+    }
+}
+
+extension ScanSession {
+    func dragged(_ node: NodeID) -> DraggedItem? {
+        snapshot.map { DraggedItem(node: node, target: target, scan: $0.scan) }
     }
 }
 
@@ -300,9 +322,10 @@ enum SyntheticInfo {
             return "The macOS system itself, which is locked and can't be made smaller."
         }
         var text = "Space in use that isn't in any file GGEZ Disk could see. It can be snapshots "
-            + "(kept by Time Machine or macOS updates), file-system overhead, or folders that couldn't be read."
-        if session.progress.unreadable > 0 {
-            text += " In this scan, \(session.progress.unreadable.counted("folder")) couldn't be read."
+            + "(kept by Time Machine or macOS updates), file-system overhead, folders that couldn't be "
+            + "read, or things moved to the Trash since the scan."
+        if session.unreadableCount > 0 {
+            text += " In this scan, \(session.unreadableCount.counted("folder")) couldn't be read."
         }
         return text
     }
@@ -314,22 +337,24 @@ struct ItemMenu: View {
     let tree: FileTree
     let nodes: [NodeID]
     @Binding var quickLook: URL?
+    var isCollectable = true
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let real = nodes.filter { tree.kind($0) != .synthetic }
         if let node = real.first {
-            if real.allSatisfy({ model.basket.contains($0, in: session.target) }) {
-                Button("Remove from Basket", systemImage: "basket") { for item in real {
-                    model.basket.toggle(
-                        item,
-                        from: session
-                    )
-                } }
-            } else {
-                Button("Add to Basket", systemImage: "basket") { model.basket.add(real, from: session) }
+            if isCollectable {
+                if real.allSatisfy({ model.basket.contains($0, in: session) }) {
+                    Button("Remove from Basket", systemImage: "basket") {
+                        for item in real {
+                            model.basket.toggle(item, from: session)
+                        }
+                    }
+                } else {
+                    Button("Add to Basket", systemImage: "basket") { model.basket.add(real, from: session) }
+                }
+                Divider()
             }
-            Divider()
             if real.count == 1 {
                 if tree.isDirectory(node) {
                     Button("Open", systemImage: "arrow.down.right.circle") {

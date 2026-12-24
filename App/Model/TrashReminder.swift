@@ -7,80 +7,114 @@ import Observation
 /// The space only comes back once they do.
 @Observable
 final class TrashReminder {
-    private struct Entry: Codable, Equatable {
+    nonisolated struct Item: Codable, Equatable {
         var path: String
         var fileID: UInt64
-        var size: Int64
+        /// The drive it's on, which may be unplugged and come back later.
+        var mount: String
+        var drive: String?
     }
 
-    private static let key = "trashedItems"
-    private var entries: [Entry] = []
-    private(set) var isDismissed = false
+    /// Things trashed together. What they free is only known for all of them together.
+    private struct Batch: Codable, Equatable {
+        var items: [Item]
+        var freed: Int64
+        var isAtLeast: Bool
+    }
+
+    private static let key = "trashedBatches"
+    private var batches: [Batch] = []
     @ObservationIgnored private var timer: Timer?
 
     init() {
         guard !LaunchOptions.current.isTestMode,
               let data = UserDefaults.standard.data(forKey: Self.key),
-              let saved = try? JSONDecoder().decode([Entry].self, from: data)
+              let saved = try? JSONDecoder().decode([Batch].self, from: data)
         else { return }
-        entries = saved
+        batches = saved
         refresh()
     }
 
     var isVisible: Bool {
-        !entries.isEmpty && !isDismissed
+        !batches.isEmpty
     }
 
-    var itemCount: Int {
-        entries.count
-    }
-
-    /// Space waiting, as shown in the lists.
-    var size: Int64 {
-        entries.reduce(0) { $0 + $1.size }
-    }
-
-    func add(_ results: [OperationResult], sizes: [String: Int64]) {
-        for result in results {
-            let path: String
-            switch result.outcome {
-            case let .trashed(at): path = at
-            case let .moved(_, trashedAt): path = trashedAt
-            default: continue
-            }
-            entries.append(Entry(path: path, fileID: result.item.fileID, size: sizes[result.item.path] ?? 0))
+    var text: String {
+        let count = batches.reduce(0) { $0 + $1.items.count }
+        let freed = batches.reduce(0) { $0 + $1.freed }
+        // Files that share storage with copies elsewhere may give nothing back.
+        guard freed >= 1_000_000 else {
+            return "\(count.counted("item")) from GGEZ Disk \(count == 1 ? "is" : "are") in the Trash."
         }
-        isDismissed = false
+        let amount = batches.contains(where: \.isAtLeast) ? "At least \(freed.formattedSize)" : freed.formattedSize
+        return "\(amount) is waiting in the Trash. Empty it to get the space back."
+    }
+
+    func add(_ results: [OperationResult], freeing estimate: FreedEstimate) {
+        let paths = results.compactMap { result -> (String, UInt64)? in
+            switch result.outcome {
+            case let .trashed(path), let .moved(_, path): (path, result.item.fileID)
+            default: nil
+            }
+        }
+        guard !paths.isEmpty else { return }
+        let batch = Batch(
+            items: paths.map { path, fileID in
+                let drive = Self.drive(of: path)
+                return Item(path: path, fileID: fileID, mount: drive.mount, drive: drive.id)
+            },
+            freed: estimate.isApproximate ? estimate.atMost : estimate.atLeast,
+            isAtLeast: !estimate.isPrecise && !estimate.isApproximate
+        )
+        batches.append(batch)
         save()
-        startWatching()
+        watch()
     }
 
     func dismiss() {
-        isDismissed = true
-        entries = []
+        batches = []
         save()
+        watch()
     }
 
     /// Forgets items that are no longer in the Trash.
     func refresh() {
-        let current = entries
+        let current = batches
+        guard !current.isEmpty else { return }
         Task {
             let left = await Task.detached {
-                current.filter { entry in
-                    var info = stat()
-                    return lstat(entry.path, &info) == 0 && info.st_ino == entry.fileID
+                current.compactMap { batch -> Batch? in
+                    var batch = batch
+                    batch.items.removeAll(where: Self.isGone)
+                    return batch.items.isEmpty ? nil : batch
                 }
             }.value
-            guard entries == current else { return }
-            entries = left
-            save()
-            startWatching()
+            guard batches == current else { return }
+            if left != current {
+                batches = left
+                save()
+            }
+            watch()
         }
     }
 
+    /// Only true when the drive is connected and the item is certainly not on it any more.
+    private nonisolated static func isGone(_ item: Item) -> Bool {
+        var info = stat()
+        if lstat(item.path, &info) == 0 { return info.st_ino != item.fileID }
+        guard errno == ENOENT else { return false }
+        return drive(of: item.mount).id == item.drive
+    }
+
+    private nonisolated static func drive(of path: String) -> (mount: String, id: String?) {
+        let folder = path.contains("/.Trash") ? (path as NSString).deletingLastPathComponent : path
+        let values = try? URL(filePath: folder).resourceValues(forKeys: [.volumeURLKey, .volumeUUIDStringKey])
+        return (values?.volume?.path(percentEncoded: false) ?? "/", values?.volumeUUIDString)
+    }
+
     /// The Trash is emptied in Finder, which doesn't tell anyone, so look now and then.
-    private func startWatching() {
-        if entries.isEmpty {
+    private func watch() {
+        if batches.isEmpty {
             timer?.invalidate()
             timer = nil
         } else if timer == nil {
@@ -92,7 +126,7 @@ final class TrashReminder {
 
     private func save() {
         guard !LaunchOptions.current.isTestMode else { return }
-        UserDefaults.standard.set(try? JSONEncoder().encode(entries), forKey: Self.key)
+        UserDefaults.standard.set(try? JSONEncoder().encode(batches), forKey: Self.key)
     }
 
     static func openTrash() {

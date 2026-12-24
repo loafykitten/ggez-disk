@@ -21,7 +21,9 @@ struct BasketBar: View {
         .glassEffect(isTargeted ? .regular.tint(.accentColor.opacity(0.35)) : .regular, in: .capsule)
         .dropDestination(for: DraggedItem.self) { items, _ in
             for item in items {
-                basket.add([item.node], from: model.session(for: item.target))
+                let session = model.sessions[item.target]
+                guard let session, session.snapshot?.isCurrent(item.node, from: item.scan) == true else { continue }
+                basket.add([item.node], from: session)
             }
             return !items.isEmpty
         } isTargeted: { isTargeted = $0 }
@@ -152,12 +154,12 @@ private struct BasketContents: View {
 
     private func row(_ item: Basket.Item) -> some View {
         HStack(spacing: 10) {
-            if let tree = model.sessions[item.target]?.tree {
+            if let tree = model.basket.currentTree(for: item) {
                 Image(nsImage: ItemIcon.image(for: item.node, in: tree)).resizable().frame(width: 20, height: 20)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).lineLimit(1).truncationMode(.middle)
-                Text(PathMapper.system.finderPath((item.path as NSString).deletingLastPathComponent))
+                Text((item.location as NSString).deletingLastPathComponent)
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
             }
             Spacer()
@@ -231,13 +233,6 @@ private struct ProblemList: View {
     }
 }
 
-private func problems(_ results: [OperationResult]) -> [Basket.Report.Problem] {
-    results.compactMap { result in
-        guard case let .failed(error) = result.outcome else { return nil }
-        return .init(name: result.item.name.replacing(":", with: "/"), message: error.message, path: result.item.path)
-    }
-}
-
 private struct DeletionSheet: View {
     @Environment(AppModel.self) private var model
     let plan: DeletionPlan
@@ -249,7 +244,7 @@ private struct DeletionSheet: View {
                 + "(\(plan.size.formattedSize)). It can't be undone, and nothing goes to the Trash.")
             if !plan.problems.isEmpty {
                 Text("These will be left alone:")
-                ProblemList(problems: problems(plan.problems))
+                ProblemList(problems: plan.problems.compactMap(Basket.Report.Problem.init))
             }
         } buttons: {
             // Return cancels: deleting has to be a deliberate click.
@@ -269,18 +264,21 @@ private struct MoveSheet: View {
         let folder = PathMapper.system.finderPath(plan.destination)
         SheetLayout(symbol: "arrow.right.doc.on.clipboard", tint: .accentColor, title: "Move \(title)?") {
             Text("To \(folder)").lineLimit(2).truncationMode(.middle)
-            if plan.isSameDrive {
-                Text("This is on the same drive, so moving doesn't free any space.")
-            } else {
+            if plan.copiedCount > 0 {
                 Text("GGEZ Disk copies \(plan.bytesToCopy.formattedSize), checks every file, and then puts "
                     + "the originals in the Trash. Empty the Trash when you're happy with the copies.")
+            }
+            if plan.renamedCount > 0 {
+                Text(plan.copiedCount > 0
+                    ? "\(plan.renamedCount.counted("item is", "items are")) already on that drive, so moving them frees no space."
+                    : "This is on the same drive, so moving doesn't free any space.")
             }
             ForEach(plan.warnings, id: \.self) { warning in
                 Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
             if !plan.problems.isEmpty {
                 Text("These will be left alone:")
-                ProblemList(problems: problems(plan.problems))
+                ProblemList(problems: plan.problems.compactMap(Basket.Report.Problem.init))
             }
         } buttons: {
             Button("Cancel") { model.basket.movePlan = nil }.keyboardShortcut(.cancelAction)
