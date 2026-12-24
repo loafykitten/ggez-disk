@@ -148,14 +148,18 @@ struct PermissionsView: View {
     var body: some View {
         VStack(spacing: 0) {
             ToolHeader(tool: .permissions, note: "What you allowed, and when. Changes are made in System Settings.") {
-                Toggle("Denied too", isOn: $state.showsDenied).toggleStyle(.checkbox)
-                Toggle("Apple's too", isOn: $state.showsApple).toggleStyle(.checkbox)
+                RefreshButton(isLoading: state.isLoading) { Task { await state.load() } }
+            }
+            HStack {
                 Picker("Group", selection: $state.grouping) {
                     ForEach(PermissionsModel.Grouping.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
-                RefreshButton(isLoading: state.isLoading) { Task { await state.load() } }
+                Spacer()
+                Toggle("Denied too", isOn: $state.showsDenied).toggleStyle(.checkbox)
+                Toggle("Apple's too", isOn: $state.showsApple).toggleStyle(.checkbox)
             }
+            .padding(.horizontal, 20).padding(.bottom, 12)
             Divider()
             content
         }

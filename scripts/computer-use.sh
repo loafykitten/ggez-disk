@@ -26,12 +26,12 @@ pgrep -x "GGEZ System" >/dev/null || { echo "the app didn't start" >&2; exit 1; 
 cat > "$out/prompt.md" <<PROMPT
 You are verifying a macOS app for Claude. Verification only: do not modify repository files, fix bugs, commit, or change system settings.
 
-App: "GGEZ System" (bundle id $id, at $app), a disk space analyser. Its window shows a purple "Test mode" strip; if you see a window without it, stop immediately and report that. Never launch the app yourself. It is ALREADY RUNNING on the display named ${GGEZ_SCREEN:-DELL}. Use computer use to operate it.
+App: "GGEZ System" (bundle id $id, at $app), a tool to look after a Mac. Its window shows a purple "Test mode" strip; if you see a window without it, stop immediately and report that. Never launch the app yourself. It is ALREADY RUNNING on the display named ${GGEZ_SCREEN:-DELL}. Use computer use to operate it.
 Artifact directory for screenshots: $out
 
 Hard rules:
 - Interact only with the GGEZ System window. No other apps, no System Settings, no closing the user's windows. If the app opens Finder, take a screenshot and return to GGEZ System.
-- In its sidebar, select ONLY the drives named GGEZTest, GGEZDest, GGEZExfat, GGEZHfs or GGEZTiny. NEVER select or scan "Macintosh HD", "Storage" or any other drive or folder.
+- In its sidebar, among the drives, select ONLY those named GGEZTest, GGEZDest, GGEZExfat, GGEZHfs or GGEZTiny. NEVER select or scan "Macintosh HD", "Storage" or any other drive or folder.
 - If macOS shows a permission prompt for GGEZ System, screenshot it and stop there; do not answer it.
 - Screenshots must show the GGEZ System window only, at full resolution (PNG). Capture just that window, not the desktop.
 - Report what you observed, never what should happen. If a step is blocked, screenshot it and say so.

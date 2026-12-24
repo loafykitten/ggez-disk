@@ -265,6 +265,32 @@ struct ActionTests {
         #expect(SystemActions.ejectProblem("?").blocker == nil)
     }
 
+    @Test func `ejects a drive, and finds out who is in the way`() async throws {
+        let folder = try TemporaryFolder(), name = "GGEZEject\(getpid())", mount = "/Volumes/" + name
+        let image = folder.path + "/test.dmg"
+        try #require(Command.runBlocking(
+            "/usr/bin/hdiutil", ["create", "-size", "10m", "-fs", "APFS", "-volname", name, image], timeout: 60
+        ).isSuccess)
+        try #require(Command.runBlocking("/usr/bin/hdiutil", ["attach", "-nobrowse", image], timeout: 60).isSuccess)
+        let child = Process()
+        child.executableURL = URL(filePath: "/bin/sleep")
+        child.arguments = ["60"]
+        child.currentDirectoryURL = URL(filePath: mount)
+        try child.run()
+        defer { if child.isRunning { child.terminate() } }
+
+        let found = OpenFiles.on(mount)
+        #expect(found.items.contains { $0.pid == child.processIdentifier && $0.use == .workingFolder })
+        let actions = SystemActions(mode: .test(drives: [mount]))
+        await #expect(throws: ActionError("macOS says “sleep” is still using it.", blocker: child.processIdentifier)) {
+            try await actions.eject(mount)
+        }
+        child.terminate()
+        child.waitUntilExit()
+        try await actions.eject(mount)
+        #expect(!FileManager.default.fileExists(atPath: mount))
+    }
+
     @Test func `test mode changes nothing`() async {
         let test = SystemActions(mode: .test(drives: ["/Volumes/GGEZTest"]))
         let item = StartupItem(label: "com.example", scope: .user, file: "/x.plist", program: "/x", start: .atLogin)

@@ -227,7 +227,7 @@ private struct AppDetail: View {
                         Text(app.version.isEmpty ? "No version" : "Version \(app.version)").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Show in Finder") { showInFinder(app.path) }
+                    Button("Show in Finder") { showInFinder(app.path) }.fixedSize()
                 }
                 HStack(spacing: 12) {
                     StatTile(title: "App", value: size?.formattedSize ?? "…")

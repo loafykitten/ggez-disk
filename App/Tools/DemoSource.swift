@@ -1,12 +1,11 @@
 // Nothing but sample data.
-// swiftlint:disable file_length
+// swiftlint:disable file_length type_body_length
 import FileOps
 import Foundation
 import ProcessKit
 import SystemKit
 
 /// Made-up answers for tests and screenshots, so nobody's real apps and files are ever shown.
-// swiftlint:disable:next type_body_length
 nonisolated struct DemoSource: SystemSource {
     let hasHelper: Bool
 
@@ -736,3 +735,5 @@ nonisolated struct DemoSource: SystemSource {
         ], intact: 18228, added: 2)])
     }
 }
+
+// swiftlint:enable type_body_length
