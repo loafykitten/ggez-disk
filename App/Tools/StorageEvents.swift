@@ -16,7 +16,7 @@ nonisolated enum StorageEvents {
                 guard !isImpossible, change.magnitude >= smallest else { return nil }
                 return SystemEvent(
                     date: after.date, noticedAfter: before.date, kind: .storage, change: change > 0 ? .grew : .shrank,
-                    title: volume.name, detail: "by \(abs(change).formattedSize)"
+                    title: volume.name, detail: "by \(Int64(clamping: change.magnitude).formattedSize)"
                 )
             }
         }

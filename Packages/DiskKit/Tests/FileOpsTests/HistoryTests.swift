@@ -46,7 +46,7 @@ struct HistoryTests {
             let note = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?
                 .compactMap { $0 as? URL }.first { $0.lastPathComponent == "used.json" })
             let text = try String(contentsOf: note, encoding: .utf8)
-            for bad in ["-9223372036854775808", "9223372036854775807"] {
+            for bad in ["-9223372036854775808", "9223372036854775807", "9000000000"] {
                 try text.replacing("2000000000", with: bad).write(to: note, atomically: true, encoding: .utf8)
                 #expect(history.usedSpaces(for: "d").map(\.used) == right)
             }

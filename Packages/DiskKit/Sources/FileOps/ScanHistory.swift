@@ -23,10 +23,21 @@ public struct ScanHistory: Sendable {
         var size: Int
         var modified: TimeInterval
         var used: Int64?
+        /// Over everything above and the scan's name. A wrong number here would look like real growth.
+        var check: String
 
-        /// More than any drive holds, or less than nothing, means the note is damaged.
-        var isPossible: Bool {
-            used.map { (0 ... 1 << 60).contains($0) } ?? true
+        init(name: String, size: Int, modified: TimeInterval, used: Int64?) {
+            (self.size, self.modified, self.used) = (size, modified, used)
+            check = Self.check(name, size, modified, used)
+        }
+
+        func isIntact(name: String) -> Bool {
+            check == Self.check(name, size, modified, used)
+        }
+
+        private static func check(_ name: String, _ size: Int, _ modified: TimeInterval, _ used: Int64?) -> String {
+            let text = "\(name)|\(size)|\(modified.bitPattern)|\(used.map(String.init) ?? "none")"
+            return SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         }
     }
 
@@ -122,7 +133,7 @@ public struct ScanHistory: Sendable {
         for entry in records {
             let name = entry.record.file.lastPathComponent
             if let size = entry.size, let modified = entry.modified,
-               let cached = cache[name], cached.size == size, cached.modified == modified, cached.isPossible
+               let cached = cache[name], cached.size == size, cached.modified == modified, cached.isIntact(name: name)
             {
                 if let used = cached.used { result.append((entry.record.date, used)) }
                 continue
@@ -134,7 +145,7 @@ public struct ScanHistory: Sendable {
                 if let size = entry.size, let modified = entry.modified, now?.fileSize == size,
                    now?.contentModificationDate?.timeIntervalSince1970 == modified
                 {
-                    cache[name] = UsedCacheEntry(size: size, modified: modified, used: decoded.used)
+                    cache[name] = UsedCacheEntry(name: name, size: size, modified: modified, used: decoded.used)
                     dirty = true
                 }
             } else if cache.removeValue(forKey: name) != nil {

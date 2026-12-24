@@ -242,3 +242,11 @@ Claude's check before merging: folder sizes are identical to the old code for 53
 | What Changed opened at launch missed disk space, because drives weren't known yet | **Fixed.** It looks again when drives turn up |
 | Two writers could note the wrong size for a scan | **Fixed.** Only reading makes notes, and only if the file stayed the same |
 | Trace lines with a signed number like `B=0x+1` count as zero instead of one | **Accepted.** `fs_usage` doesn't print those |
+
+### Astra, re-check of the sweep (`de8be48`): 2 findings and 1 leftover
+
+| Finding | Outcome |
+|---|---|
+| A damaged but believable note about used space still looked like growth | **Fixed.** Every note carries a checksum |
+| Two looks at once could save the older list of apps last | **Fixed.** Looking and saving are one step, one at a time |
+| A damaged scan could still crash while its size was written out | **Fixed** |

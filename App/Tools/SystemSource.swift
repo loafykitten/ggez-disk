@@ -45,6 +45,9 @@ final nonisolated class LiveSource: SystemSource {
     /// The number goes up with each reload, so one that was still being made can't come back after it.
     private let library = Mutex<(number: Int, index: AppInventory.LibraryIndex?)>((0, nil))
 
+    /// Looking and saving are one step. Two at once could save the older look last.
+    private let inventory = Mutex(())
+
     init(helper: HelperLink, storage: URL) {
         self.helper = helper
         self.storage = storage
@@ -118,11 +121,12 @@ final nonisolated class LiveSource: SystemSource {
     func timeline() async -> [SystemEvent] {
         let store = InventoryStore(file: storage.appending(path: "Inventory.json"))
         return await inBackground { _ in
-            let apps = AppInventory.apps()
-            // Timeline only needs the installed plist files, not live launchd state or signatures. Looks
-            // for apps by itself: one that can't be read right now can still have startup items.
-            let startup = StartupItems.installed()
-            let inventories = store.add(Inventory(apps: apps, startupItems: startup))
+            let (startup, inventories) = self.inventory.withLock { _ in
+                // Only the installed files are needed, not whether they're running or who signed them.
+                // Looks for apps by itself: one that can't be read right now can still have startup items.
+                let startup = StartupItems.installed()
+                return (startup, store.add(Inventory(apps: AppInventory.apps(), startupItems: startup)))
+            }
             return Timeline.events(
                 inventories: inventories, startupItems: startup, installHistory: Timeline.installHistoryData(),
                 homebrew: Timeline.homebrew(), settings: Timeline.settings()
