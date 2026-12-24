@@ -50,7 +50,12 @@ public enum Command {
         var status: Int32 = 0
         while !didTimeOut {
             let result = waitpid(pid, &status, WNOHANG)
-            if result == pid || (result < 0 && errno != EINTR) { break }
+            if result == pid { break }
+            // Someone else collected it, so how it went is lost.
+            if result < 0, errno != EINTR {
+                status = 0xFF00
+                break
+            }
             if deadline <= .now { didTimeOut = true } else { usleep(1000) }
         }
         if didTimeOut {

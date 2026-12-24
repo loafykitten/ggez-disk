@@ -73,17 +73,19 @@ public struct SystemActions: Sendable {
     /// crash, so it's the app that gets asked, if it's open.
     @MainActor
     public static func quitTarget(for processes: [RunningProcess]) -> QuitTarget? {
+        // What was on screen may be gone by now, and its place taken by another copy of the same app.
+        guard !processes.isEmpty, processes.allSatisfy({ ProcessList.process($0.pid)?.isSame(as: $0) == true })
+        else { return nil }
         if let path = processes.first?.appPath, processes.allSatisfy({ $0.appPath == path }) {
             let copies = NSWorkspace.shared.runningApplications
                 .filter { $0.bundleURL?.path == path && $0.activationPolicy != .prohibited }.map(\.processIdentifier)
-            if !copies.isEmpty {
-                // An app can be open twice. It has to be the copy these belong to.
-                let owners = Set(processes.map { owner(of: $0, among: copies) })
-                guard owners.count == 1, let pid = owners.first ?? nil, let main = ProcessList.process(pid),
-                      canQuit(main)
-                else { return nil }
+            let owners = Set(processes.map { owner(of: $0, among: copies) })
+            guard owners.count == 1 else { return nil }
+            if let pid = owners.first ?? nil {
+                guard let main = ProcessList.process(pid), canQuit(main) else { return nil }
                 return QuitTarget(processes: [main], isApp: true, name: main.displayName)
             }
+            // Nobody knows which copy they belong to. Then only they themselves are meant.
         }
         // Whoever started the others ends them too.
         let able = processes.filter(canQuit), ids = Set(able.map(\.pid))
@@ -94,8 +96,7 @@ public struct SystemActions: Sendable {
         return QuitTarget(processes: chosen, isApp: false, name: names.formatted(.list(type: .and)))
     }
 
-    /// The copy of the app that a process is, or was started by. If there's only one, it's that one:
-    /// macOS starts many helpers itself.
+    /// The copy of the app that a process is, or was started by.
     private static func owner(of process: RunningProcess, among copies: [Int32]) -> Int32? {
         var current: RunningProcess? = process, steps = 0
         while let candidate = current, steps < 20 {
@@ -103,7 +104,7 @@ public struct SystemActions: Sendable {
             current = candidate.parent > 1 ? ProcessList.process(candidate.parent) : nil
             steps += 1
         }
-        return copies.count == 1 ? copies[0] : nil
+        return nil
     }
 
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.
@@ -142,6 +143,8 @@ public struct SystemActions: Sendable {
 
     /// Ejects the whole drive the volume is on, the way Finder does. Never forces it.
     /// `expected`: the drive the user was looking at. Another one can appear in the same place.
+    /// Between checking that and macOS acting on it there's a moment nobody can close. Ejecting loses
+    /// nothing, so that's acceptable here.
     public func eject(_ mount: String, expected: DriveIdentity) async throws(ActionError) {
         if case let .test(drives) = mode, !drives.contains(mount) {
             throw ActionError("Test mode only ejects the test drives.")

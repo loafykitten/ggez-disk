@@ -182,3 +182,14 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 | Malformed Time Machine answers taken for "not set up" | **Fixed** |
 | Over Time offers a folder that was made again in the same place | **Rejected.** A cache that keeps being made again is what the list is for, and the Basket acts on the item that's there now, by its ID |
 | A device number could be reused between checking and ejecting | **Accepted.** The gap is a few milliseconds, `diskutil` has no way to close it, and ejecting loses nothing |
+
+### Astra, second re-check (`a1089cb`): 4 blockers and 4 leftovers
+
+| Finding | Outcome |
+|---|---|
+| If the app on screen was gone and another copy open, that one was asked to quit | **Fixed.** The process must still be the same one, and an app is only asked if it's an ancestor of it |
+| A changed ID made up removed startup items after an update | **Fixed.** Older inventories are brought up to date when read |
+| A drive that couldn't be looked at was reported as not in use | **Fixed.** Has its own answer |
+| Odd Time Machine notes became "no backup has finished" | **Fixed.** Has its own answer |
+| A creation date without fractions counted as new, folders deeper than 200 levels were cut short, a lost exit status counted as success, a drive replaced in the same place kept the old list | **Fixed** |
+| Recorder tells drives apart by their name | **Accepted.** Two drives with one name in one recording are rare, and a file would be counted as new at worst |

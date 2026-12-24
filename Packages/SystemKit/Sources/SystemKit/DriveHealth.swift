@@ -238,14 +238,23 @@ public enum DriveHealth {
             .flatMap {
                 (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
             }
+        let dates = settings.flatMap(backupDates)
         return BackupState(
-            destinations: names, lastBackup: settings.flatMap(lastBackup), isDateKnown: settings != nil
+            destinations: names, lastBackup: dates?.max(), isDateKnown: dates != nil
         )
     }
 
-    static func lastBackup(_ settings: [String: Any]) -> Date? {
-        (settings["Destinations"] as? [[String: Any]])?
-            .flatMap { $0["SnapshotDates"] as? [Date] ?? [] }.max()
+    /// Nil if the notes about finished backups don't look like they should. An empty list is an answer.
+    static func backupDates(_ settings: [String: Any]) -> [Date]? {
+        guard let destinations = settings["Destinations"] else { return [] }
+        guard let list = destinations as? [[String: Any]] else { return nil }
+        var dates: [Date] = []
+        for destination in list {
+            guard let entry = destination["SnapshotDates"] else { continue }
+            guard let known = entry as? [Date] else { return nil }
+            dates += known
+        }
+        return dates
     }
 
     /// Those of the startup drive. Nil if macOS couldn't say.

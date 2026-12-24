@@ -53,6 +53,7 @@ final class UsingModel {
     private(set) var holders: [Question: [Holder]] = [:]
     private(set) var blockers: [Blocker]?
     private(set) var hiddenProcesses = 0
+    private(set) var couldNotLook = false
     private(set) var isLoading = false
     private(set) var isEjecting = false
     var message: String?
@@ -82,6 +83,7 @@ final class UsingModel {
             let found = await system.source.openFiles(on: drive)
             guard number == latest else { return }
             holders[.drive] = Self.group(found.processes, files: found.items)
+            couldNotLook = found.hasFailed
             hiddenProcesses = found.hiddenProcesses
         case .space:
             let found = await system.source.deletedFiles()
@@ -225,28 +227,42 @@ struct UsingView: View {
             Divider()
             content
         }
-        .task(id: LoadKey(question: using.question, drive: using.drive, hasHelper: model.system.helper.isReady)) {
+        .task(id: LoadKey(
+            question: using.question,
+            drive: using.drive,
+            system: drives.first { $0.mountPath == using.drive }?.fileSystem,
+            hasHelper: model.system.helper.isReady
+        )) {
             await using.load()
         }
         .onChange(
-            of: DriveKey(mounts: drives.map(\.mountPath), isEjecting: using.isEjecting),
+            of: DriveKey(
+                drives: drives.map { DriveKey.Drive(mount: $0.mountPath, system: $0.fileSystem) },
+                isEjecting: using.isEjecting
+            ),
             initial: true
         ) { _, key in
             // While a drive is being ejected, the page stays with it.
             guard !key.isEjecting else { return }
-            let mounts = key.mounts
+            let mounts = key.drives.map(\.mount)
             if using.drive == nil || !mounts.contains(using.drive ?? "") { using.choose(mounts.first) }
         }
     }
 
     private struct DriveKey: Hashable {
-        var mounts: [String]
+        struct Drive: Hashable {
+            var mount: String
+            var system: FileSystemID
+        }
+
+        var drives: [Drive]
         var isEjecting: Bool
     }
 
     private struct LoadKey: Hashable {
         var question: UsingModel.Question
         var drive: String?
+        var system: FileSystemID?
         var hasHelper: Bool
     }
 
@@ -302,7 +318,12 @@ struct UsingView: View {
                 )
             }
         } else if let holders = state.holders[.drive] {
-            if holders.isEmpty {
+            if state.couldNotLook {
+                EmptyResult(
+                    title: "Couldn't look at this drive", symbol: "questionmark.circle",
+                    text: "It may just have been disconnected, or it isn't answering."
+                )
+            } else if holders.isEmpty {
                 EmptyResult(
                     title: "Nothing seems to be using it", symbol: "checkmark.circle",
                     text: state.hiddenProcesses == 0

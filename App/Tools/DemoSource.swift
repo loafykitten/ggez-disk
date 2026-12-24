@@ -601,17 +601,18 @@ nonisolated struct DemoSource: SystemSource {
         ]
     }
 
-    func size(of path: String) async -> Int64 {
-        [
-            "Callsign": 420_000_000,
-            "Harbor": 1_900_000_000,
-            "Notely": 310_000_000,
-            "Old Mixer": 88_000_000,
-            "Pixel Studio": 7_400_000_000,
-            "Skipper": 610_000_000,
-        ][
-            ((path as NSString).lastPathComponent as NSString).deletingPathExtension
-        ] ?? 0
+    func size(of path: String) async -> FolderSize {
+        let sizes: [String: Int64] =
+            [
+                "Callsign": 420_000_000,
+                "Harbor": 1_900_000_000,
+                "Notely": 310_000_000,
+                "Old Mixer": 88_000_000,
+                "Pixel Studio": 7_400_000_000,
+                "Skipper": 610_000_000,
+            ]
+        let name = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return FolderSize(path: path, allocated: sizes[name] ?? 0, items: 1)
     }
 
     func intelItems(in _: [InstalledApp]) async -> [IntelItem] {

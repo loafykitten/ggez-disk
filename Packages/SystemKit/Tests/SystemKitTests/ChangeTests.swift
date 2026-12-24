@@ -66,6 +66,25 @@ struct TimelineTests {
         #expect(mode == 0o600)
     }
 
+    @Test func `older inventories don't make up changes`() throws {
+        let folder = try TemporaryFolder(), file = URL(filePath: folder.path + "/list.json")
+        let item = StartupItem(
+            label: "com.example",
+            scope: .user,
+            file: "/x/a.plist",
+            program: "/x",
+            start: .atLogin,
+            added: day(0)
+        )
+        var old = Inventory(date: day(1), apps: [], startupItems: [item])
+        old.startupItems[0].id = "user:com.example"
+        try JSONEncoder().encode([old]).write(to: file)
+        let all = InventoryStore(file: file).add(Inventory(date: day(2), apps: [], startupItems: [item]))
+        #expect(all.count == 1)
+        let events = Timeline.events(inventories: all, startupItems: [item], installHistory: nil, homebrew: [])
+        #expect(events.map(\.change) == [.installed])
+    }
+
     @Test func `reads Homebrew receipts`() throws {
         let folder = try TemporaryFolder()
         try folder.write(
@@ -297,22 +316,28 @@ struct ActionTests {
         #expect(!SystemActions.canQuit(process("/opt/x", pid: 1)))
     }
 
-    /// Nothing with these names is open, so there's no app to ask and single programs are meant.
-    @MainActor @Test func `says what quitting would really end`() {
-        let app = "/Applications/GGEZ No Such App.app/Contents/"
-        var parent = process(app + "MacOS/Main", pid: 70001), child = process(app + "Frameworks/Web", pid: 70002)
-        (parent.name, child.name, child.parent) = ("Main", "Web", 70001)
-        #expect(SystemActions.quitTarget(for: [child]) == .init(processes: [child], isApp: false, name: "Web"))
-        #expect(SystemActions.quitTarget(for: [child, parent])?.processes == [parent])
-        #expect(SystemActions.quitTarget(for: [process("/usr/libexec/secd")]) == nil)
-        #expect(SystemActions.quitTarget(for: []) == nil)
-        // Of an app that is open, a helper stands for the whole app.
-        if let finder = NSWorkspace.shared.runningApplications
-            .first(where: { $0.bundleIdentifier == "com.apple.finder" })
-        {
-            let helper = process((finder.bundleURL?.path ?? "") + "/Contents/Helpers/x")
-            #expect(SystemActions.quitTarget(for: [helper]) == nil)
+    @MainActor @Test func `says what quitting would really end`() throws {
+        // Two real programs, one started by the other, that aren't part of an app.
+        let outer = Process()
+        outer.executableURL = URL(filePath: "/bin/sh")
+        outer.arguments = ["-c", "/bin/sleep 60 & wait"]
+        try outer.run()
+        defer { outer.terminate() }
+        var inner: RunningProcess?
+        for _ in 0 ..< 100 where inner == nil {
+            inner = ProcessList.current().first { $0.parent == outer.processIdentifier }
+            Thread.sleep(forTimeInterval: 0.02)
         }
+        let shell = try #require(ProcessList.process(outer.processIdentifier)), child = try #require(inner)
+        defer { kill(child.pid, SIGTERM) }
+        #expect(SystemActions.quitTarget(for: [child]) == .init(processes: [child], isApp: false, name: "sleep"))
+        #expect(SystemActions.quitTarget(for: [child, shell])?.processes == [shell])
+        #expect(SystemActions.quitTarget(for: []) == nil)
+        // Gone since it was shown, even if something else has its number now.
+        var stale = child
+        stale.started = 1
+        #expect(SystemActions.quitTarget(for: [stale]) == nil)
+        #expect(SystemActions.quitTarget(for: [process("/Applications/X.app/Contents/MacOS/X")]) == nil)
     }
 
     @MainActor @Test func `ends exactly the process that was picked`() async throws {

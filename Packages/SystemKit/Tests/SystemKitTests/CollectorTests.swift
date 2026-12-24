@@ -324,8 +324,10 @@ struct DriveHealthTests {
             id.uuidString,
         ])
         let dates = [Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 5)]
-        #expect(DriveHealth.lastBackup(["Destinations": [["SnapshotDates": dates]]]) == dates[1])
-        #expect(DriveHealth.lastBackup([:]) == nil)
+        #expect(DriveHealth.backupDates(["Destinations": [["SnapshotDates": dates]]]) == dates)
+        #expect(DriveHealth.backupDates(["Destinations": [["SnapshotDates": "odd"]]]) == nil)
+        #expect(DriveHealth.backupDates(["Destinations": "odd"]) == nil)
+        #expect(DriveHealth.backupDates([:]) == [])
     }
 }
 

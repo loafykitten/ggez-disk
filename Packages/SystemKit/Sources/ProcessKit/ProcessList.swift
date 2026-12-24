@@ -38,6 +38,11 @@ public struct RunningProcess: Codable, Sendable, Hashable, Identifiable {
         return ((appPath as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 
+    /// Still the very same one, and not another with the same number.
+    public func isSame(as other: RunningProcess) -> Bool {
+        pid == other.pid && path == other.path && started != nil && started == other.started
+    }
+
     public var isMine: Bool {
         user == getuid()
     }

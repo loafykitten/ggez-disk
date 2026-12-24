@@ -57,8 +57,17 @@ public struct FolderSize: Codable, Sendable, Equatable {
     /// A loop with its own list of open folders. Calling itself for every level would need more stack
     /// than background threads have.
     private struct Walk {
-        /// Each level holds one folder open.
-        static let deepest = 200
+        /// Each level holds one folder open. Apps start with room for 256 open files.
+        static let deepest: Int = {
+            var limit = rlimit()
+            guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 100 }
+            if limit.rlim_cur < 10240 {
+                limit.rlim_cur = min(10240, limit.rlim_max)
+                guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 100 }
+            }
+            return 1500
+        }()
+
         var result: FolderSize
         var device: dev_t = 0
         /// Files with several names take their space once.

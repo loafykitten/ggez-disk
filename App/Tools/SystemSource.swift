@@ -26,7 +26,7 @@ nonisolated protocol SystemSource: Sendable {
     func permissions() async -> Result<[PermissionGrant], Permissions.Problem>
     func apps() async -> [InstalledApp]
     func related(to app: InstalledApp) async -> [RelatedItem]
-    func size(of path: String) async -> Int64
+    func size(of path: String) async -> FolderSize
     func intelItems(in apps: [InstalledApp]) async -> [IntelItem]
 }
 
@@ -156,8 +156,8 @@ nonisolated struct LiveSource: SystemSource {
         }
     }
 
-    func size(of path: String) async -> Int64 {
-        await inBackground(priority: .utility) { flag in FolderSize.measure(path) { flag.isSet }.allocated }
+    func size(of path: String) async -> FolderSize {
+        await inBackground(priority: .utility) { flag in FolderSize.measure(path) { flag.isSet } }
     }
 
     func intelItems(in apps: [InstalledApp]) async -> [IntelItem] {

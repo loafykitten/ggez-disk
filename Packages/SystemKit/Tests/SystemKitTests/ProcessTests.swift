@@ -76,6 +76,11 @@ struct ProcessTests {
         }
     }
 
+    @Test func `not being able to look isn't finding nothing`() {
+        #expect(OpenFiles.on("/Volumes/No Such Drive").hasFailed)
+        #expect(!OpenFiles.on("/").hasFailed)
+    }
+
     @Test func `measures its own use`() throws {
         let before = try #require(Usage.usage(of: getpid()))
         var sum = 0.0

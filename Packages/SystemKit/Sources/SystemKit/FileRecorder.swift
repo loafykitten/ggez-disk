@@ -372,7 +372,7 @@ public final class FileRecorder: Sendable {
             // made back to exactly that. Notices alone don't prove it: macOS can repeat older ones.
             let touched = Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9
             // Older formats only know whole seconds.
-            let start = started.timeIntervalSince1970 - (info.st_birthtimespec.tv_nsec == 0 ? 1 : 0)
+            let start = started.timeIntervalSince1970 - (Self.knowsOnlySeconds(info, path) ? 1 : 0)
             let isUnpacked = notes.created.contains(FileKey(path: path, id: info.st_ino)) && touched >= start
                 && info.st_mtimespec.tv_sec == info.st_birthtimespec.tv_sec
                 && info.st_mtimespec.tv_nsec == info.st_birthtimespec.tv_nsec
@@ -389,6 +389,16 @@ public final class FileRecorder: Sendable {
             started: started, ended: .now, newFiles: order(new), changedFiles: order(changed), goneCount: gone,
             freeSpace: freeSpace, isIncomplete: notes.isIncomplete
         )
+    }
+
+    private static func knowsOnlySeconds(_ info: stat, _ path: String) -> Bool {
+        guard info.st_birthtimespec.tv_nsec == 0 else { return false }
+        var system = statfs()
+        guard statfs(path, &system) == 0 else { return false }
+        return withUnsafeBytes(of: system.f_fstypename) { String(
+            decoding: $0.prefix { $0 != 0 },
+            as: UTF8.self
+        ) } != "apfs"
     }
 
     /// Free space on the drive with the user's files.

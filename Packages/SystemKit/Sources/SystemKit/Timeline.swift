@@ -118,7 +118,16 @@ public struct InventoryStore: Sendable {
 
     public func load() -> [Inventory] {
         guard let data = try? Data(contentsOf: file) else { return [] }
-        return (try? JSONDecoder().decode([Inventory].self, from: data)) ?? []
+        var all = (try? JSONDecoder().decode([Inventory].self, from: data)) ?? []
+        // Early ones left the file out of a startup item's ID.
+        for index in all.indices {
+            for item in all[index].startupItems.indices {
+                let entry = all[index].startupItems[item]
+                if !entry.id
+                    .hasSuffix(":" + entry.path) { all[index].startupItems[item].id = entry.id + ":" + entry.path }
+            }
+        }
+        return all
     }
 
     /// Adds an inventory if anything changed, and returns all of them, oldest first.

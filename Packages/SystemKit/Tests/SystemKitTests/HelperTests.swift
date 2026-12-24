@@ -181,13 +181,15 @@ struct HelperTests {
         #expect(size.items == 81)
         #expect(size.allocated < 1_000_000)
         #expect(size.unreadable == 0)
-        // Deeper than it follows, but it says so and comes back.
+        // Many levels need neither much stack nor too many open files.
         var deep = path + "/deep"
-        for _ in 0 ..< 220 {
+        for _ in 0 ..< 400 {
             deep += "/d"
         }
-        try? FileManager.default.createDirectory(atPath: deep, withIntermediateDirectories: true)
-        #expect(FolderSize.measure(path + "/deep").unreadable == 1)
+        try FileManager.default.createDirectory(atPath: deep, withIntermediateDirectories: true)
+        let whole = FolderSize.measure(path + "/deep")
+        #expect(whole.items == 401)
+        #expect(whole.unreadable == 0)
     }
 
     @Test func `records until it's stopped`() throws {

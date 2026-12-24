@@ -34,8 +34,11 @@ public struct Inspection<Item: Codable & Sendable>: Codable, Sendable {
     public var items: [Item]
     public var processes: [RunningProcess]
     public var hiddenProcesses: Int
+    /// The drive couldn't be looked at, so finding nothing means nothing.
+    public var hasFailed = false
 
-    public init(items: [Item], processes: [RunningProcess], hiddenProcesses: Int) {
+    public init(items: [Item], processes: [RunningProcess], hiddenProcesses: Int, hasFailed: Bool = false) {
+        self.hasFailed = hasFailed
         self.items = items
         self.processes = processes
         self.hiddenProcesses = hiddenProcesses
@@ -47,8 +50,7 @@ public enum OpenFiles {
     public static func on(_ mount: String) -> Inspection<OpenFile> {
         var info = stat()
         guard stat(mount, &info) == 0 else {
-            // Not being able to look isn't the same as finding nothing.
-            return Inspection(items: [], processes: [], hiddenProcesses: ProcessList.identifiers().count)
+            return Inspection(items: [], processes: [], hiddenProcesses: 0, hasFailed: true)
         }
         let device = info.st_dev
         // Covers programs and libraries loaded from the drive too, which have no descriptor.

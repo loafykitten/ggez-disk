@@ -1,4 +1,5 @@
 import Observation
+import ProcessKit
 import SwiftUI
 import SystemKit
 
@@ -12,7 +13,7 @@ final class AppsModel {
     }
 
     private(set) var apps: [InstalledApp]?
-    private(set) var sizes: [String: Int64] = [:]
+    private(set) var sizes: [String: FolderSize] = [:]
     private(set) var related: [String: [RelatedItem]] = [:]
     private(set) var intel: [IntelItem]?
     private(set) var isLoading = false
@@ -47,7 +48,7 @@ final class AppsModel {
         if selection == nil || !found.contains(where: { $0.id == selection }) { selection = found.first?.id }
         // Big apps have hundreds of thousands of files. A few at a time keeps the Mac usable.
         let source = system.source
-        await withTaskGroup(of: (String, Int64).self) { group in
+        await withTaskGroup(of: (String, FolderSize).self) { group in
             var waiting = found.filter { sizes[$0.path] == nil }.makeIterator()
             for _ in 0 ..< 4 {
                 if let app = waiting.next() { group.addTask { await (app.path, source.size(of: app.path)) } }
@@ -88,7 +89,8 @@ final class AppsModel {
         }
         return switch order {
         case .name: apps
-        case .size: apps.sorted { (sizes[$0.path] ?? 0, $1.name) > (sizes[$1.path] ?? 0, $0.name) }
+        case .size: apps
+            .sorted { (sizes[$0.path]?.allocated ?? 0, $1.name) > (sizes[$1.path]?.allocated ?? 0, $0.name) }
         case .changed: apps.sorted { ($0.changed ?? .distantPast) > ($1.changed ?? .distantPast) }
         }
     }
@@ -160,9 +162,16 @@ struct AppsView: View {
     }
 }
 
+extension FolderSize {
+    /// Says so when a part couldn't be measured.
+    var shown: String {
+        unreadable > 0 ? "at least " + allocated.formattedSize : allocated.formattedSize
+    }
+}
+
 private struct AppRow: View {
     let app: InstalledApp
-    let size: Int64?
+    let size: FolderSize?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -175,7 +184,7 @@ private struct AppRow: View {
             Spacer(minLength: 6)
             if app.architectures.isIntelOnly { Tag(text: "Intel", symbol: "cpu", tint: .orange) }
             if let size {
-                Text(size.formattedSize).foregroundStyle(.secondary).monospacedDigit()
+                Text(size.shown).foregroundStyle(.secondary).monospacedDigit()
             } else {
                 ProgressView().controlSize(.mini)
             }
@@ -241,7 +250,7 @@ private struct AppDetail: View {
                     Button("Show in Finder") { showInFinder(app.path) }.fixedSize()
                 }
                 HStack(spacing: 12) {
-                    StatTile(title: "App", value: size?.formattedSize ?? "…")
+                    StatTile(title: "App", value: size?.shown ?? "…")
                     StatTile(
                         title: "Its own data",
                         value: related == nil ? "…" : certain.formattedSize,
