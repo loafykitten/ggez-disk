@@ -3,6 +3,7 @@ import Charts
 import ProcessKit
 import SwiftUI
 import SystemActions
+import UniformTypeIdentifiers
 
 /// The top of every tool: the question it answers, and its controls.
 struct ToolHeader<Controls: View>: View {
@@ -176,45 +177,113 @@ extension View {
     }
 }
 
-/// Icons of apps and files by their place. Remembered, because asking for one reads the drive.
+/// Icons of apps and files by their place. Loaded off the main thread and remembered, because
+/// asking macOS for a file's icon reads the drive.
 enum PathIcon {
-    private static let cache: NSCache<NSString, NSImage> = {
+    private struct Box: @unchecked Sendable {
+        var image: NSImage
+    }
+
+    private nonisolated(unsafe) static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.countLimit = 600
         return cache
     }()
 
-    static func image(_ path: String) -> NSImage {
-        if let image = cache.object(forKey: path as NSString) { return image }
-        let image = if FileManager.default.fileExists(atPath: path) {
-            NSWorkspace.shared.icon(forFile: path)
-        } else if path.hasSuffix(".app") {
-            NSWorkspace.shared.icon(for: .applicationBundle)
-        } else {
-            NSWorkspace.shared
-                .icon(for: path.isEmpty ? .unixExecutable : (path as NSString).pathExtension.isEmpty ? .folder : .data)
+    private static var generic: [String: NSImage] = [:]
+
+    /// Fast lookup that never touches the drive. Returns a cached file icon or, for synthetic keys,
+    /// the generic type icon immediately.
+    static func cached(_ path: String) -> NSImage? {
+        guard path.hasPrefix("/"), path != "/folder" else { return placeholder(for: path) }
+        return cache.object(forKey: path as NSString)
+    }
+
+    static func placeholder(for path: String) -> NSImage {
+        if path.isEmpty { return genericIcon("tool", .unixExecutable) }
+        if path == "/folder" { return genericIcon("folder", .folder) }
+        if path.hasSuffix(".app") { return genericIcon("app", .applicationBundle) }
+        let ext = fileExtension(of: path)
+        if ext.isEmpty { return genericIcon("folder", .folder) }
+        return genericIcon("e." + ext, UTType(filenameExtension: ext) ?? .data)
+    }
+
+    /// Reads the file's own icon off the main thread and stores it in the cache.
+    static func load(_ path: String) async -> NSImage {
+        if let hit = cached(path) { return hit }
+        let box = await inBackground(priority: .utility) { _ -> Box in
+            if let hit = cache.object(forKey: path as NSString) { return Box(image: hit) }
+            let image: NSImage = if FileManager.default.fileExists(atPath: path) {
+                NSWorkspace.shared.icon(forFile: path)
+            } else if path.hasSuffix(".app") {
+                NSWorkspace.shared.icon(for: .applicationBundle)
+            } else {
+                NSWorkspace.shared.icon(
+                    for: path.isEmpty ? .unixExecutable : (path as NSString).pathExtension.isEmpty ? .folder : .data
+                )
+            }
+            cache.setObject(image, forKey: path as NSString)
+            return Box(image: image)
         }
-        cache.setObject(image, forKey: path as NSString)
+        return box.image
+    }
+
+    private static func genericIcon(_ key: String, _ type: UTType) -> NSImage {
+        if let hit = generic[key] { return hit }
+        let image = NSWorkspace.shared.icon(for: type)
+        generic[key] = image
         return image
     }
 
-    /// For a program: its app's icon if it has one.
-    static func image(of process: RunningProcess) -> NSImage {
-        if let app = process.appPath { return image(app) }
-        let key = "tool" as NSString
-        if let known = cache.object(forKey: key) { return known }
-        let made = NSWorkspace.shared.icon(for: .unixExecutable)
-        cache.setObject(made, forKey: key)
-        return made
+    private static func fileExtension(of path: String) -> String {
+        let utf8 = path.utf8
+        let nameStart = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+        guard let dot = utf8[nameStart...].lastIndex(of: UInt8(ascii: ".")), dot > nameStart else { return "" }
+        return String(decoding: utf8[utf8.index(after: dot)...], as: UTF8.self).lowercased()
     }
 }
 
 struct IconView: View {
-    let image: NSImage
+    let path: String
     var size: CGFloat = 28
+    @State private var loaded: NSImage?
+
+    init(path: String, size: CGFloat = 28) {
+        self.path = path
+        self.size = size
+    }
+
+    init(process: RunningProcess, size: CGFloat = 28) {
+        path = process.appPath ?? ""
+        self.size = size
+    }
 
     var body: some View {
+        let image = PathIcon.cached(path) ?? loaded ?? PathIcon.placeholder(for: path)
         Image(nsImage: image).resizable().frame(width: size, height: size).accessibilityHidden(true)
+            .task(id: path) {
+                guard PathIcon.cached(path) == nil else {
+                    loaded = nil
+                    return
+                }
+                let result = await PathIcon.load(path)
+                if !Task.isCancelled { loaded = result }
+            }
+    }
+}
+
+struct DisclosureChevron: View {
+    @Binding var isExpanded: Bool
+
+    var body: some View {
+        Button {
+            withAnimation(.smooth(duration: 0.2)) { isExpanded.toggle() }
+        } label: {
+            Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
+                .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "Hide details" : "Show details")
     }
 }
 

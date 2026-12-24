@@ -16,6 +16,7 @@ final class RecorderModel {
     private(set) var freeSpace: [Int64] = []
     private(set) var fileCount = 0
     private(set) var result: RecordingResult?
+    private(set) var places: [RecordingResult.Place] = []
     private(set) var isTracingWriters = false
     var problem: String?
 
@@ -28,7 +29,10 @@ final class RecorderModel {
 
     init(system: SystemModel) {
         self.system = system
-        if let demo = system.source as? DemoSource { result = demo.recordingShown }
+        if let demo = system.source as? DemoSource {
+            result = demo.recordingShown
+            places = demo.recordingShown.places()
+        }
     }
 
     var isRecording: Bool {
@@ -91,6 +95,7 @@ final class RecorderModel {
         ticker?.cancel()
         if system.source is DemoSource {
             result = (system.source as? DemoSource)?.recordingShown
+            places = result?.places() ?? []
             phase = .idle
             return
         }
@@ -103,7 +108,12 @@ final class RecorderModel {
         // Files first: the trace keeps going a moment longer, so it has seen everything they have.
         let found = await inBackground { _ in recorder.finish(freeSpace: space, excluding: ignored) }
         let trace: WriteTrace? = isTracingWriters ? try? await client?.run(.stopRecording) : nil
-        result = await inBackground { _ in trace.map { found.attributed(with: $0) } ?? found }
+        let (finalResult, finalPlaces) = await inBackground { _ in
+            let merged = trace.map { found.attributed(with: $0) } ?? found
+            return (merged, merged.places())
+        }
+        result = finalResult
+        places = finalPlaces
         self.recorder = nil
         client = nil
         phase = .idle
@@ -111,6 +121,7 @@ final class RecorderModel {
 
     func clear() {
         result = nil
+        places = []
     }
 }
 
@@ -145,7 +156,7 @@ struct RecorderView: View {
             case .recording: RecordingNow(model: state)
             case .idle:
                 if let result = state.result {
-                    RecordingResultView(result: result)
+                    RecordingResultView(result: result, places: state.places)
                 } else {
                     EmptyResult(
                         title: "Ready to record", symbol: "record.circle",
@@ -197,26 +208,27 @@ private struct RecordingNow: View {
 
 /// Space taken since the start, second by second.
 private struct SpaceChart: View {
-    let freeSpace: [Int64]
+    let freeSpaceCount: Int
+    let points: [Point]
     @State private var second: Int?
 
-    private struct Point: Identifiable {
+    struct Point: Identifiable {
         var id: Int
         var used: Int64
     }
 
-    private var points: [Point] {
+    init(freeSpace: [Int64]) {
+        freeSpaceCount = freeSpace.count
         let first = freeSpace.first ?? 0
         // More than a few hundred points can't be told apart anyway. Keep the highest of each group,
         // so the peak in the chart is the peak in the numbers.
         let step = max(1, freeSpace.count / 400)
-        return stride(from: 0, to: freeSpace.count, by: step).map { start in
+        points = stride(from: 0, to: freeSpace.count, by: step).map { start in
             Point(id: start, used: first - (freeSpace[start ..< min(start + step, freeSpace.count)].min() ?? first))
         }
     }
 
     var body: some View {
-        let points = points
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Space taken over time").font(.headline)
@@ -243,7 +255,7 @@ private struct SpaceChart: View {
                 }
             }
             .chartHover($second)
-            .chartXScale(domain: 0 ... max(10, freeSpace.count - 1))
+            .chartXScale(domain: 0 ... max(10, freeSpaceCount - 1))
             .chartXAxis {
                 AxisMarks(values: .automatic(desiredCount: 6)) { value in
                     AxisValueLabel {
@@ -266,10 +278,10 @@ private struct SpaceChart: View {
 
 private struct RecordingResultView: View {
     let result: RecordingResult
+    let places: [RecordingResult.Place]
     @State private var showsAllFiles = false
 
     var body: some View {
-        let places = result.places()
         CardColumn {
             if result.isIncomplete {
                 Label(

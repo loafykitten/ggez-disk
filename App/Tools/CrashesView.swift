@@ -4,25 +4,41 @@ import SystemKit
 
 @Observable
 final class CrashesModel {
+    struct Cause: Identifiable {
+        var id: String
+        var reason: String
+        var version: String
+        var detail: String
+        var reports: [ProblemReport]
+    }
+
     struct Group: Identifiable {
         var name: String
+        var appPath: String
         var reports: [ProblemReport]
+        var kinds: [(kind: ProblemReport.Kind, count: Int)]
+        /// The same thing over and over is one problem, not many.
+        var causes: [Cause]
         var id: String {
             name
         }
 
-        var kinds: [(kind: ProblemReport.Kind, count: Int)] {
-            ProblemReport.Kind.allCases.compactMap { kind in
+        init(name: String, appPath: String, reports: [ProblemReport]) {
+            self.name = name
+            self.appPath = appPath
+            self.reports = reports
+            kinds = ProblemReport.Kind.allCases.compactMap { kind in
                 let count = reports.count { $0.kind == kind }
                 return count > 0 ? (kind, count) : nil
             }
-        }
-
-        /// The same thing over and over is one problem, not many.
-        var causes: [(reason: String, version: String, detail: String, reports: [ProblemReport])] {
-            Dictionary(grouping: reports) { [$0.reason, $0.version, $0.detail] }
-                .map { ($0.key[0], $0.key[1], $0.key[2], $0.value) }
-                .sorted { ($0.3.count, $0.3[0].date) > ($1.3.count, $1.3[0].date) }
+            causes = Dictionary(grouping: reports) { [$0.reason, $0.version, $0.detail] }
+                .map { key, items in
+                    Cause(
+                        id: key.joined(separator: "\0"), reason: key[0], version: key[1], detail: key[2],
+                        reports: items
+                    )
+                }
+                .sorted { ($0.reports.count, $0.reports[0].date) > ($1.reports.count, $1.reports[0].date) }
         }
     }
 
@@ -38,6 +54,7 @@ final class CrashesModel {
     private(set) var groups: [Group] = []
     private(set) var hiddenCount = 0
 
+    @ObservationIgnored private var appPaths: [String: String] = [:]
     @ObservationIgnored private unowned let system: SystemModel
 
     init(system: SystemModel) {
@@ -48,7 +65,21 @@ final class CrashesModel {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        reports = await system.source.crashes()
+        let found = await system.source.crashes()
+        let names = Array(Set(found.map(\.name)))
+        let resolved = await inBackground { _ in
+            Dictionary(uniqueKeysWithValues: names.map { ($0, Self.appPath(named: $0)) })
+        }
+        appPaths = resolved
+        reports = found
+    }
+
+    private nonisolated static func appPath(named name: String) -> String {
+        for folder in ["/Applications/", "/System/Applications/", "/System/Applications/Utilities/"] {
+            let path = folder + name + ".app"
+            if FileManager.default.fileExists(atPath: path) { return path }
+        }
+        return ".app"
     }
 
     private func group() {
@@ -56,10 +87,12 @@ final class CrashesModel {
         // A crash of the whole Mac always matters.
         let shown = all.filter { showsApple || !$0.isFromApple || $0.kind == .panic }
         hiddenCount = all.count - shown.count
-        groups = Dictionary(grouping: shown, by: \.name).map { Group(
-            name: $0.key,
-            reports: $0.value.sorted { $0.date > $1.date }
-        ) }
+        groups = Dictionary(grouping: shown, by: \.name).map { name, items in
+            Group(
+                name: name, appPath: appPaths[name] ?? ".app",
+                reports: items.sorted { $0.date > $1.date }
+            )
+        }
         .sorted { ($0.reports.count, $0.reports[0].date) > ($1.reports.count, $1.reports[0].date) }
     }
 }
@@ -136,7 +169,7 @@ private struct CrashRow: View {
                         height: 32
                     )
                 } else {
-                    IconView(image: PathIcon.image(Self.app(named: group.name)), size: 32)
+                    IconView(path: group.appPath, size: 32)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(group.name).fontWeight(.medium).lineLimit(1)
@@ -152,7 +185,7 @@ private struct CrashRow: View {
             }
             if isExpanded {
                 VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(group.causes.prefix(10).enumerated()), id: \.offset) { _, cause in
+                    ForEach(group.causes.prefix(10)) { cause in
                         HStack(alignment: .top, spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
@@ -175,13 +208,5 @@ private struct CrashRow: View {
             }
         }
         .padding(.vertical, 6)
-    }
-
-    private static func app(named name: String) -> String {
-        for folder in ["/Applications/", "/System/Applications/", "/System/Applications/Utilities/"] {
-            let path = folder + name + ".app"
-            if FileManager.default.fileExists(atPath: path) { return path }
-        }
-        return ".app"
     }
 }

@@ -165,7 +165,10 @@ private struct ChangeRow: View {
     var body: some View {
         let change = row.change
         HStack(spacing: 10) {
-            icon.resizable().frame(width: 26, height: 26)
+            ItemIconView(
+                node: node, tree: tree, fallbackName: change.path.last ?? "", fallbackIsFolder: change.isFolder,
+                size: 26
+            )
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(change.path.last?.replacing(":", with: "/") ?? "").lineLimit(1).truncationMode(.middle)
@@ -206,11 +209,6 @@ private struct ChangeRow: View {
               snapshot.isCurrent(node, from: scan)
         else { return nil }
         return node
-    }
-
-    private var icon: Image {
-        if let node { return Image(nsImage: ItemIcon.image(for: node, in: tree)) }
-        return Image(nsImage: ItemIcon.generic(named: row.change.path.last ?? "", isFolder: row.change.isFolder))
     }
 
     private var location: String {

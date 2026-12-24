@@ -13,28 +13,28 @@ final class PerformanceModel {
         }
     }
 
-    struct Moment: Identifiable {
+    struct ChartPoint: Identifiable, Equatable {
         var id: Int
-        var cpu: Double
-        var memory: Double
-        var watts: Double?
+        var value: Double
     }
 
     private(set) var load: SystemLoad?
     private(set) var power: PowerSample?
-    private(set) var history: [Moment] = []
+    private(set) var cpuPoints: [ChartPoint] = []
+    private(set) var memoryPoints: [ChartPoint] = []
+    private(set) var wattsPoints: [ChartPoint] = []
+    private(set) var wattsTop: Double = 10
     private(set) var apps: [AppLoad]?
     private(set) var hiddenProcesses = 0
     private(set) var heat = ProcessInfo.processInfo.thermalState
     var order = Order.cpu {
-        didSet { sort() }
+        didSet { if order != oldValue { sort() } }
     }
 
     static let interval = 2
     private static let kept = 90
 
     @ObservationIgnored private unowned let system: SystemModel
-    @ObservationIgnored private var meter = LoadMeter()
     @ObservationIgnored private var counter = 0
     @ObservationIgnored private var all: [AppLoad] = []
 
@@ -45,20 +45,23 @@ final class PerformanceModel {
     /// Runs only as long as the view that calls it is on screen.
     func watch() async {
         // What happened while nobody was looking isn't "now".
-        meter = LoadMeter()
-        (history, load, apps, power, all) = ([], nil, nil, nil, [])
-        _ = meter.system()
+        let meterBox = MeterBox()
+        (cpuPoints, memoryPoints, wattsPoints, wattsTop, load, apps, power, all) = ([], [], [], 10, nil, nil, nil, [])
         let first = await system.source.usage()
         guard !Task.isCancelled else { return }
-        _ = meter.apps(first)
+        await inBackground { _ in
+            _ = meterBox.measure(first)
+        }
         try? await Task.sleep(for: .milliseconds(700))
         while !Task.isCancelled {
             async let power = system.source.power()
             let usage = await system.source.usage()
             guard !Task.isCancelled else { return }
-            var load = meter.system()
+            let measured = await inBackground { _ in meterBox.measure(usage) }
+            guard !Task.isCancelled else { return }
+            var load = measured.system
             if let demo = system.source as? DemoSource { load = demo.load(at: counter) }
-            all = meter.apps(usage) ?? []
+            all = measured.apps ?? []
             self.load = load
             hiddenProcesses = usage.hiddenProcesses
             heat = ProcessInfo.processInfo.thermalState
@@ -68,12 +71,28 @@ final class PerformanceModel {
             guard !Task.isCancelled else { return }
             self.power = sample
             counter += 1
-            history.append(Moment(
-                id: counter, cpu: load.cpu, memory: Double(load.memoryUsed) / Double(max(1, load.memoryTotal)),
-                watts: sample?.total
-            ))
-            if history.count > Self.kept { history.removeFirst(history.count - Self.kept) }
+            cpuPoints.append(ChartPoint(id: counter, value: load.cpu))
+            if cpuPoints.count > Self.kept { cpuPoints.removeFirst(cpuPoints.count - Self.kept) }
+            let memRatio = Double(load.memoryUsed) / Double(max(1, load.memoryTotal))
+            memoryPoints.append(ChartPoint(id: counter, value: memRatio))
+            if memoryPoints.count > Self.kept { memoryPoints.removeFirst(memoryPoints.count - Self.kept) }
+            if let total = sample?.total {
+                wattsPoints.append(ChartPoint(id: counter, value: total))
+                let oldestKept = counter - Self.kept
+                if let firstValid = wattsPoints.firstIndex(where: { $0.id > oldestKept }), firstValid > 0 {
+                    wattsPoints.removeFirst(firstValid)
+                }
+                wattsTop = max(10, (wattsPoints.map(\.value).max() ?? 0) * 1.15)
+            }
             try? await Task.sleep(for: .seconds(sample == nil ? Double(Self.interval) : Double(Self.interval) - 1))
+        }
+    }
+
+    private final nonisolated class MeterBox: @unchecked Sendable {
+        private var meter = LoadMeter()
+
+        func measure(_ usage: Inspection<ProcessUsage>) -> (system: SystemLoad, apps: [AppLoad]?) {
+            (meter.system(), meter.apps(usage))
         }
     }
 
@@ -183,18 +202,11 @@ struct PerformanceView: View {
 
     private var charts: some View {
         HStack(spacing: 14) {
-            LoadChart(title: "Processor", points: state.history.map { ($0.id, $0.cpu) }, top: 1) {
-                $0.formatted(.percent.precision(.fractionLength(0)))
-            }
-            LoadChart(title: "Memory", points: state.history.map { ($0.id, $0.memory) }, top: 1) {
-                $0.formatted(.percent.precision(.fractionLength(0)))
-            }
+            LoadChart(title: "Processor", points: state.cpuPoints, top: 1, style: .percent).equatable()
+            LoadChart(title: "Memory", points: state.memoryPoints, top: 1, style: .percent).equatable()
             if state.power != nil {
-                LoadChart(
-                    title: "Chip power",
-                    points: state.history.compactMap { point in point.watts.map { (point.id, $0) } },
-                    top: nil
-                ) { watts($0) }
+                LoadChart(title: "Chip power", points: state.wattsPoints, top: state.wattsTop, style: .power)
+                    .equatable()
             }
         }
     }
@@ -255,7 +267,7 @@ private struct LoadRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            IconView(image: PathIcon.image(app.path.hasSuffix(".app") ? app.path : ""), size: 20)
+            IconView(path: app.path.hasSuffix(".app") ? app.path : "", size: 20)
             Text(app.name).lineLimit(1).truncationMode(.middle)
             if app.pids
                 .count >
@@ -281,12 +293,27 @@ private struct LoadRow: View {
 }
 
 /// One measurement over the last few minutes.
-private struct LoadChart: View {
+private struct LoadChart: View, Equatable {
+    enum FormatStyle: Equatable {
+        case percent, power
+
+        func format(_ value: Double) -> String {
+            switch self {
+            case .percent: value.formatted(.percent.precision(.fractionLength(0)))
+            case .power: watts(value)
+            }
+        }
+    }
+
     let title: String
-    let points: [(id: Int, value: Double)]
-    let top: Double?
-    let format: (Double) -> String
+    let points: [PerformanceModel.ChartPoint]
+    let top: Double
+    let style: FormatStyle
     @State private var selected: Int?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.top == rhs.top && lhs.style == rhs.style && lhs.points == rhs.points
+    }
 
     var body: some View {
         let last = points.last?.id ?? 0
@@ -297,13 +324,13 @@ private struct LoadChart: View {
                 Spacer()
                 if let picked {
                     Text(
-                        "\(format(picked.value)), \(((last - picked.id) * PerformanceModel.interval).formatted()) s ago"
+                        "\(style.format(picked.value)), \(((last - picked.id) * PerformanceModel.interval).formatted()) s ago"
                     )
                     .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
             Chart {
-                ForEach(points, id: \.id) { point in
+                ForEach(points) { point in
                     AreaMark(x: .value("Time", point.id - last), y: .value(title, point.value))
                         .foregroundStyle(.tint.opacity(0.12))
                     LineMark(x: .value("Time", point.id - last), y: .value(title, point.value)).foregroundStyle(.tint)
@@ -318,7 +345,7 @@ private struct LoadChart: View {
             }
             .chartHover($selected)
             .chartXScale(domain: -89 ... 0)
-            .chartYScale(domain: 0 ... (top ?? max(10, (points.map(\.value).max() ?? 0) * 1.15)))
+            .chartYScale(domain: 0 ... top)
             .chartXAxis {
                 AxisMarks(values: [-88, -44, 0]) { value in
                     AxisValueLabel(anchor: value.index == 0 ? .topLeading : value.index == 2 ? .topTrailing : .top) {
@@ -333,7 +360,7 @@ private struct LoadChart: View {
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { value in
                     AxisGridLine().foregroundStyle(.secondary.opacity(0.18))
-                    AxisValueLabel { if let number = value.as(Double.self) { Text(format(number)) } }
+                    AxisValueLabel { if let number = value.as(Double.self) { Text(style.format(number)) } }
                 }
             }
             .frame(height: 110)

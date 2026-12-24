@@ -185,7 +185,7 @@ struct FlatItemRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: ItemIcon.image(for: node, in: tree)).resizable().frame(width: 26, height: 26)
+            ItemIconView(node: node, tree: tree, size: 26)
             VStack(alignment: .leading, spacing: 2) {
                 Text(tree.name(node)).lineLimit(1).truncationMode(.middle)
                 if showsLocation {

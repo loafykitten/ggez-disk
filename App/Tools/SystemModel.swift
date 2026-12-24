@@ -72,9 +72,16 @@ final class HelperModel {
     private(set) var isWorking = false
 
     @ObservationIgnored let link = HelperLink()
-    /// Doesn't change while the app runs.
-    private static let requirement = CodeIdentity.team().flatMap {
-        CodeIdentity.requirement(identifier: Helper.label, team: $0)
+    /// Doesn't change while the app runs; resolved off the main thread on first check.
+    private nonisolated static let cachedRequirement = Mutex<String??>(nil)
+
+    private nonisolated static func resolveRequirement() -> String? {
+        if let known = cachedRequirement.withLock(\.self) { return known }
+        let computed = CodeIdentity.team().flatMap {
+            CodeIdentity.requirement(identifier: Helper.label, team: $0)
+        }
+        cachedRequirement.withLock { $0 = computed }
+        return computed
     }
 
     @ObservationIgnored private let mode: SystemActions.Mode
@@ -110,7 +117,12 @@ final class HelperModel {
 
     private func check() async {
         guard demo == nil else { return }
-        guard mode == .live, let requirement = Self.requirement else {
+        guard mode == .live else {
+            state = .unavailable("Only the installed app, signed with your developer certificate, can use the helper.")
+            return
+        }
+        let requirement = await inBackground { _ in Self.resolveRequirement() }
+        guard let requirement else {
             state = .unavailable("Only the installed app, signed with your developer certificate, can use the helper.")
             return
         }

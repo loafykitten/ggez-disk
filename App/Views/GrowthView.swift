@@ -75,7 +75,9 @@ private struct GrowthRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            icon.resizable().frame(width: 26, height: 26)
+            ItemIconView(
+                node: node, tree: tree, fallbackName: item.path.last ?? "", fallbackIsFolder: item.isFolder, size: 26
+            )
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.path.last?.replacing(":", with: "/") ?? "").lineLimit(1).truncationMode(.middle)
                 Text(location).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
@@ -95,11 +97,6 @@ private struct GrowthRow: View {
         .onHover { isHovering = $0 }
         .modifier(DragSource(item: node.flatMap(session.dragged)))
         .accessibilityElement(children: .combine)
-    }
-
-    private var icon: Image {
-        if let node { return Image(nsImage: ItemIcon.image(for: node, in: tree)) }
-        return Image(nsImage: ItemIcon.generic(named: item.path.last ?? "", isFolder: item.isFolder))
     }
 
     private var location: String {

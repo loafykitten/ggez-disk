@@ -211,7 +211,7 @@ private struct ArchiveCard: View {
         let report = state.reports[archive.id]
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {
-                IconView(image: PathIcon.image("/folder"), size: 36)
+                IconView(path: "/folder", size: 36)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(archive.name).font(.headline)
                     PathText(path: place ?? archive.path).font(.callout).foregroundStyle(.secondary)

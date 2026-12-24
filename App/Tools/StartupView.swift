@@ -6,13 +6,36 @@ import SystemKit
 
 @Observable
 final class StartupModel {
-    private(set) var items: [StartupItem]?
-    private(set) var background: [BackgroundItem]?
+    struct Sections {
+        var suspects: [StartupItem] = []
+        var atLogin: [StartupItem] = []
+        var onSchedule: [StartupItem] = []
+        var whenNeeded: [StartupItem] = []
+
+        var isEmpty: Bool {
+            suspects.isEmpty && atLogin.isEmpty && onSchedule.isEmpty && whenNeeded.isEmpty
+        }
+    }
+
+    private(set) var items: [StartupItem]? {
+        didSet { rebuild() }
+    }
+
+    private(set) var background: [BackgroundItem]? {
+        didSet { rebuildOthers() }
+    }
+
+    private(set) var sections = Sections()
+    private(set) var others: [BackgroundItem] = []
     private(set) var isLoading = false
     private(set) var changing: Set<String> = []
-    var showsApple = false
+    var showsApple = false {
+        didSet { if showsApple != oldValue { rebuildSections() } }
+    }
+
     var message: String?
 
+    @ObservationIgnored private var ambiguousTargets: Set<String> = []
     @ObservationIgnored private unowned let system: SystemModel
 
     init(system: SystemModel) {
@@ -55,14 +78,39 @@ final class StartupModel {
     /// Two files can use the same name. macOS runs only one of them, and a switch would be about
     /// whichever that is.
     func isAmbiguous(_ item: StartupItem) -> Bool {
-        let target = item.target(user: 0)
-        return (items ?? []).count { $0.target(user: 0) == target } > 1
+        ambiguousTargets.contains(item.target(user: 0))
+    }
+
+    private func rebuild() {
+        var counts: [String: Int] = [:]
+        for item in items ?? [] {
+            counts[item.target(user: 0), default: 0] += 1
+        }
+        ambiguousTargets = Set(counts.compactMap { $0.value > 1 ? $0.key : nil })
+        rebuildSections()
+        rebuildOthers()
+    }
+
+    private func rebuildSections() {
+        var built = Sections()
+        for item in items ?? [] where showsApple || !item.isFromApple {
+            if item.remark != nil {
+                built.suspects.append(item)
+            } else {
+                switch item.start {
+                case .atLogin: built.atLogin.append(item)
+                case .onSchedule: built.onSchedule.append(item)
+                case .whenNeeded: built.whenNeeded.append(item)
+                }
+            }
+        }
+        sections = built
     }
 
     /// From Apple's list, those that aren't already there as a file.
-    var others: [BackgroundItem] {
+    private func rebuildOthers() {
         let known = Set((items ?? []).map { $0.label.lowercased() })
-        return (background ?? []).filter { item in
+        others = (background ?? []).filter { item in
             [.loginItem, .agent, .daemon, .app].contains(item.kind) && !known.contains(item.identifier.lowercased())
                 && (item.isOn || item.isBlocked) && !item.identifier.hasPrefix("com.apple.")
         }
@@ -96,8 +144,8 @@ struct StartupView: View {
             }
             HelperHint(text: "Switching items for the whole Mac, and Apple's own list, need the helper.")
             Divider()
-            if let items = state.items {
-                list(items.filter { state.showsApple || !$0.isFromApple })
+            if state.items != nil {
+                list
             } else {
                 Loading()
             }
@@ -109,17 +157,16 @@ struct StartupView: View {
         if let url = URL(string: "x-apple.systempreferences:" + page) { NSWorkspace.shared.open(url) }
     }
 
-    @ViewBuilder private func list(_ items: [StartupItem]) -> some View {
-        let suspects = items.filter { $0.remark != nil }
-        let rest = items.filter { $0.remark == nil }
-        if items.isEmpty, state.others.isEmpty {
+    @ViewBuilder private var list: some View {
+        let sections = state.sections
+        if sections.isEmpty, state.others.isEmpty {
             EmptyResult(title: "Nothing starts by itself", symbol: "power", text: "Apart from macOS's own parts.")
         } else {
             List {
-                section("Worth a look", suspects)
-                section("When you log in or the Mac starts", rest.filter { $0.start == .atLogin })
-                section("On a schedule", rest.filter { $0.start == .onSchedule })
-                section("When something needs it", rest.filter { $0.start == .whenNeeded })
+                section("Worth a look", sections.suspects)
+                section("When you log in or the Mac starts", sections.atLogin)
+                section("On a schedule", sections.onSchedule)
+                section("When something needs it", sections.whenNeeded)
                 if !state.others.isEmpty {
                     Section {
                         ForEach(state.others) { BackgroundRow(item: $0) }
@@ -168,7 +215,7 @@ private struct StartupRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                IconView(image: PathIcon.image(item.app ?? ""), size: 28).opacity(item.isOn ? 1 : 0.5)
+                IconView(path: item.app ?? "", size: 28).opacity(item.isOn ? 1 : 0.5)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(item.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -264,7 +311,7 @@ private struct BackgroundRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            IconView(image: PathIcon.image(item.place ?? ""), size: 28)
+            IconView(path: item.place ?? "", size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).fontWeight(.medium).lineLimit(1)
                 Text([item.developer, kind].compactMap(\.self).joined(separator: ", ")).font(.callout)

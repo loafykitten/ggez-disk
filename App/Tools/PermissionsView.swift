@@ -34,12 +34,33 @@ final class PermissionsModel {
         }
     }
 
-    private(set) var entries: [Entry]?
+    struct Group: Identifiable {
+        var id: String
+        var client: Client?
+        var service: Permissions.Service?
+        var entries: [Entry]
+        var powerful: Int
+    }
+
+    private(set) var entries: [Entry]? {
+        didSet { regroup() }
+    }
+
     private(set) var problem: Permissions.Problem?
     private(set) var isLoading = false
-    var grouping = Grouping.app
-    var showsDenied = false
-    var showsApple = false
+    private(set) var groups: [Group] = []
+    private(set) var hasShownEntries = false
+    var grouping = Grouping.app {
+        didSet { if grouping != oldValue { regroup() } }
+    }
+
+    var showsDenied = false {
+        didSet { if showsDenied != oldValue { regroup() } }
+    }
+
+    var showsApple = false {
+        didSet { if showsApple != oldValue { regroup() } }
+    }
 
     @ObservationIgnored private unowned let system: SystemModel
 
@@ -110,38 +131,36 @@ final class PermissionsModel {
         )
     }
 
-    var shown: [Entry] {
-        (entries ?? []).filter { entry in
+    private func regroup() {
+        let shown = (entries ?? []).filter { entry in
             (showsDenied || entry.grant.answer != .denied) && (showsApple || !entry.client.id.hasPrefix("com.apple."))
         }
-    }
-
-    var groups: [(id: String, client: Client?, service: Permissions.Service?, entries: [Entry])] {
+        hasShownEntries = !shown.isEmpty
         switch grouping {
         case .app:
-            Dictionary(grouping: shown, by: \.client).map { client, entries in
-                (
-                    client.id,
-                    client,
-                    nil,
-                    entries.sorted { ($0.service.isPowerful ? 0 : 1, $0.service.name) < (
-                        $1.service.isPowerful ? 0 : 1,
-                        $1.service.name
-                    ) }
+            groups = Dictionary(grouping: shown, by: \.client).map { client, items in
+                let sorted = items.sorted { ($0.service.isPowerful ? 0 : 1, $0.service.name) < (
+                    $1.service.isPowerful ? 0 : 1,
+                    $1.service.name
+                ) }
+                return Group(
+                    id: client.id, client: client, service: nil, entries: sorted,
+                    powerful: Self.farReaching(sorted)
                 )
             }
             .sorted { left, right in
-                let counts = (Self.farReaching(left.entries), Self.farReaching(right.entries))
-                return counts.0 != counts.1 ? counts.0 > counts
-                    .1 : (left.client?.name ?? "") < (right.client?.name ?? "")
+                left.powerful != right.powerful
+                    ? left.powerful > right.powerful
+                    : (left.client?.name ?? "") < (right.client?.name ?? "")
             }
         case .permission:
-            Dictionary(grouping: shown, by: \.service).map { service, entries in
-                (
-                    service.name,
-                    nil,
-                    service,
-                    entries.sorted { $0.client.name.localizedStandardCompare($1.client.name) == .orderedAscending }
+            groups = Dictionary(grouping: shown, by: \.service).map { service, items in
+                Group(
+                    id: service.name, client: nil, service: service,
+                    entries: items.sorted {
+                        $0.client.name.localizedStandardCompare($1.client.name) == .orderedAscending
+                    },
+                    powerful: 0
                 )
             }
             .sorted { ($0.service?.isPowerful == true ? 0 : 1, $0.id) < ($1.service?.isPowerful == true ? 0 : 1, $1.id)
@@ -196,7 +215,7 @@ struct PermissionsView: View {
             )
         } else if state.entries == nil {
             Loading()
-        } else if state.shown.isEmpty {
+        } else if !state.hasShownEntries {
             EmptyResult(
                 title: "Nothing to show",
                 symbol: "checkmark.shield",
@@ -204,15 +223,12 @@ struct PermissionsView: View {
             )
         } else {
             List {
-                ForEach(state.groups, id: \.id) { group in
+                ForEach(state.groups) { group in
                     Section {
                         ForEach(group.entries) { PermissionRow(entry: $0, showsApp: state.grouping == .permission) }
                     } header: {
                         if let client = group.client {
-                            ClientHeader(
-                                client: client,
-                                powerful: PermissionsModel.farReaching(group.entries)
-                            )
+                            ClientHeader(client: client, powerful: group.powerful)
                         }
                         if let service = group
                             .service { Label(service.name, systemImage: service.symbol).font(.headline) }
@@ -229,7 +245,7 @@ private struct ClientHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            IconView(image: PathIcon.image(client.icon), size: 20)
+            IconView(path: client.icon, size: 20)
             Text(client.name).font(.headline).foregroundStyle(.primary).lineLimit(1).layoutPriority(1)
             if powerful > 0 {
                 Tag(text: "\(powerful.formatted()) far-reaching")
@@ -248,7 +264,7 @@ private struct PermissionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             if showsApp {
-                IconView(image: PathIcon.image(entry.client.icon), size: 22)
+                IconView(path: entry.client.icon, size: 22)
                 Text(entry.client.name).lineLimit(1)
                 if entry.client.isGone { Tag(text: "Not found on this Mac", symbol: "questionmark", tint: .orange) }
             } else {

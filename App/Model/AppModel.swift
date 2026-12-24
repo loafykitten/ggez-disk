@@ -37,13 +37,16 @@ final class AppModel {
         {
             showsAccessGuide = true
         }
+        if let tool = LaunchOptions.current.tool {
+            destination = .tool(tool)
+        }
         Task {
+            async let helperCheck: Void = system.helper.refresh()
+            async let interruptedCheck: Void = basket.checkInterrupted()
             await refreshVolumes()
-            await basket.checkInterrupted()
-            await system.helper.refresh()
             if let tool = LaunchOptions.current.tool {
-                destination = .tool(tool)
                 if tool == .recorder, let seconds = LaunchOptions.current.recordingSeconds {
+                    await helperCheck
                     await system.recorder.start()
                     let mine = system.recorder.started
                     try? await Task.sleep(for: .seconds(seconds))
@@ -58,6 +61,7 @@ final class AppModel {
             } else if destination == nil {
                 selection = volumes.first.map { .volume($0.mountPath) }
             }
+            _ = await (helperCheck, interruptedCheck)
         }
     }
 

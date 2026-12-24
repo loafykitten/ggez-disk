@@ -228,7 +228,7 @@ struct ItemRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: ItemIcon.image(for: node, in: tree)).resizable().frame(width: 22, height: 22)
+            ItemIconView(node: node, tree: tree, size: 22)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(tree.name(node)).lineLimit(1).truncationMode(.middle)

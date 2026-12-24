@@ -12,22 +12,50 @@ final class AppsModel {
         }
     }
 
-    private(set) var apps: [InstalledApp]?
-    private(set) var sizes: [String: FolderSize] = [:]
+    private(set) var apps: [InstalledApp]? {
+        didSet {
+            appsByID = Dictionary((apps ?? []).map { ($0.id, $0) }) { first, _ in first }
+            updateShown()
+        }
+    }
+
+    private(set) var sizes: [String: FolderSize] = [:] {
+        didSet { if order == .size { updateShown() } }
+    }
+
     private(set) var related: [String: [RelatedItem]] = [:]
-    private(set) var intel: [IntelItem]?
+    private(set) var intel: [IntelItem]? {
+        didSet { updateIntelIndex() }
+    }
+
+    private(set) var shown: [InstalledApp] = []
+    private(set) var looseIntel: [IntelItem] = []
     private(set) var isLoading = false
     /// Goes up with every look, so an earlier one can't write into a later one.
     private(set) var loads = 0
     var selection: String?
-    var order = Order.size
-    var filter = ""
-    var showsIntelOnly = false
+    var order = Order.size {
+        didSet { if order != oldValue { updateShown() } }
+    }
 
+    var filter = "" {
+        didSet { if filter != oldValue { updateShown() } }
+    }
+
+    var showsIntelOnly = false {
+        didSet { if showsIntelOnly != oldValue { updateShown() } }
+    }
+
+    @ObservationIgnored private var appsByID: [String: InstalledApp] = [:]
+    @ObservationIgnored private var intelPartsByApp: [String: [IntelItem]] = [:]
     @ObservationIgnored private unowned let system: SystemModel
 
     init(system: SystemModel) {
         self.system = system
+    }
+
+    var selectedApp: InstalledApp? {
+        selection.flatMap { appsByID[$0] }
     }
 
     func load(again: Bool = false) async {
@@ -39,11 +67,15 @@ final class AppsModel {
         guard !Task.isCancelled, number == loads else { return }
         // An app that was updated is another app, as far as sizes and parts go.
         let known = Set(apps ?? [])
+        var nextSizes = sizes
+        var resetIntel = false
         for app in found where again || !known.contains(app) {
-            sizes[app.path] = nil
+            nextSizes[app.path] = nil
             related[app.path] = nil
-            intel = nil
+            resetIntel = true
         }
+        if resetIntel { intel = nil }
+        sizes = nextSizes
         apps = found
         if selection == nil || !found.contains(where: { $0.id == selection }) { selection = found.first?.id }
         // Big apps have hundreds of thousands of files. A few at a time keeps the Mac usable.
@@ -72,26 +104,34 @@ final class AppsModel {
     }
 
     func intelParts(of app: InstalledApp) -> [IntelItem] {
-        (intel ?? []).filter { $0.kind == .part(of: app.path) }
+        intelPartsByApp[app.path] ?? []
     }
 
-    var looseIntel: [IntelItem] {
-        (intel ?? []).filter { $0.kind == .plugin || $0.kind == .tool }
-    }
-
-    var shown: [InstalledApp] {
-        let withParts = Set((intel ?? []).compactMap { item in
-            if case let .part(app) = item.kind { app } else { nil }
-        })
-        let apps = (apps ?? []).filter { app in
-            (filter.isEmpty || app.name.localizedCaseInsensitiveContains(filter))
-                && (!showsIntelOnly || app.architectures.isIntelOnly || withParts.contains(app.path))
+    private func updateIntelIndex() {
+        var parts: [String: [IntelItem]] = [:]
+        var loose: [IntelItem] = []
+        for item in intel ?? [] {
+            switch item.kind {
+            case let .part(app): parts[app, default: []].append(item)
+            case .plugin, .tool: loose.append(item)
+            case .app: break
+            }
         }
-        return switch order {
-        case .name: apps
-        case .size: apps
+        intelPartsByApp = parts
+        looseIntel = loose
+        if showsIntelOnly { updateShown() }
+    }
+
+    private func updateShown() {
+        let filtered = (apps ?? []).filter { app in
+            (filter.isEmpty || app.name.localizedCaseInsensitiveContains(filter))
+                && (!showsIntelOnly || app.architectures.isIntelOnly || intelPartsByApp[app.path] != nil)
+        }
+        shown = switch order {
+        case .name: filtered
+        case .size: filtered
             .sorted { (sizes[$0.path]?.allocated ?? 0, $1.name) > (sizes[$1.path]?.allocated ?? 0, $0.name) }
-        case .changed: apps.sorted { ($0.changed ?? .distantPast) > ($1.changed ?? .distantPast) }
+        case .changed: filtered.sorted { ($0.changed ?? .distantPast) > ($1.changed ?? .distantPast) }
         }
     }
 }
@@ -154,7 +194,7 @@ struct AppsView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if let app = state.apps?.first(where: { $0.id == state.selection }) {
+        if let app = state.selectedApp {
             AppDetail(model: state, app: app).id(app.id)
         } else {
             EmptyResult(title: "Choose an app", symbol: "square.grid.2x2", text: "")
@@ -179,7 +219,7 @@ private struct AppRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            IconView(image: PathIcon.image(app.path), size: 28)
+            IconView(path: app.path, size: 28)
             VStack(alignment: .leading, spacing: 1) {
                 Text(app.name).lineLimit(1)
                 Text(app.version.isEmpty ? "No version" : app.version).font(.caption).foregroundStyle(.secondary)
@@ -246,7 +286,7 @@ private struct AppDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 14) {
-                    IconView(image: PathIcon.image(app.path), size: 56)
+                    IconView(path: app.path, size: 56)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(app.name).font(.title2.weight(.semibold))
                         Text(app.version.isEmpty ? "No version" : "Version \(app.version)").foregroundStyle(.secondary)
@@ -314,7 +354,7 @@ private struct AppDetail: View {
                 Text(title).font(.headline)
                 ForEach(items) { item in
                     HStack(spacing: 10) {
-                        IconView(image: PathIcon.image(item.path), size: 18)
+                        IconView(path: item.path, size: 18)
                         PathText(path: item.path)
                         Spacer(minLength: 8)
                         Text(shownSize(item.size, isIncomplete: item.isIncomplete)).monospacedDigit()

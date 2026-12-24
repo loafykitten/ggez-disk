@@ -144,7 +144,7 @@ private struct EventRow: View {
     var body: some View {
         HStack(spacing: 12) {
             if event.kind == .app, let path = event.path {
-                IconView(image: PathIcon.image(path), size: 24)
+                IconView(path: path, size: 24)
             } else {
                 Image(systemName: event.kind.symbol).foregroundStyle(.secondary).frame(width: 24, height: 24)
             }

@@ -33,6 +33,24 @@ final class UsingModel {
         var files: [OpenFile] = []
         var ports: [ListeningPort] = []
         var size: Int64 = 0
+        var distinctFiles = 0
+    }
+
+    struct PortRow: Identifiable {
+        var holder: Holder
+        var port: UInt16
+        var transport: ListeningPort.Transport
+        var isLocalOnly: Bool
+        var addresses: [String]
+        var process: RunningProcess?
+        var id: String {
+            "\(holder.id):\(port):\(transport.rawValue):\(process?.pid ?? 0)"
+        }
+    }
+
+    struct SleepGroup: Identifiable {
+        var id: String
+        var blockers: [Blocker]
     }
 
     struct Blocker: Identifiable {
@@ -52,10 +70,24 @@ final class UsingModel {
     @ObservationIgnored private var ejectedSystem: FileSystemID?
     /// Goes up with every choice. Each one needs a fresh look, even at the same place.
     private(set) var choices = 0
-    var portFilter = ""
-    var showsUDP = false
-    private(set) var holders: [Question: [Holder]] = [:]
-    private(set) var blockers: [Blocker]?
+    var portFilter = "" {
+        didSet { if portFilter != oldValue { updatePortRows() } }
+    }
+
+    var showsUDP = false {
+        didSet { if showsUDP != oldValue { updatePortRows() } }
+    }
+
+    private(set) var holders: [Question: [Holder]] = [:] {
+        didSet { updatePortRows() }
+    }
+
+    private(set) var portRows: [PortRow] = []
+    private(set) var blockers: [Blocker]? {
+        didSet { updateSleepGroups() }
+    }
+
+    private(set) var sleepGroups: [SleepGroup] = []
     private(set) var hiddenProcesses = 0
     private(set) var couldNotLook = false
     private(set) var isLoading = false
@@ -173,15 +205,13 @@ final class UsingModel {
         }
         for id in holders.keys {
             // The same file, open twice, takes its space once.
-            var seen: Set<[UInt64]> = [], size: Int64 = 0
+            var seen: Set<FileKey> = [], size: Int64 = 0
             let files = holders[id]?.files ?? []
-            for file in files
-                where seen.insert([UInt64(UInt32(bitPattern: file.device)), file.fileID])
-                .inserted
-            {
+            for file in files where seen.insert(FileKey(device: file.device, fileID: file.fileID)).inserted {
                 size += file.allocated
             }
             holders[id]?.size = size
+            holders[id]?.distinctFiles = seen.count
             holders[id]?.files = files.sorted { ($0.allocated, $1.path) > ($1.allocated, $0.path) }
             holders[id]?.ports.sort { ($0.port, $0.address) < ($1.port, $1.address) }
         }
@@ -189,6 +219,45 @@ final class UsingModel {
             if left.size != right.size { return left.size > right.size }
             return left.name.localizedStandardCompare(right.name) == .orderedAscending
         }
+    }
+
+    private struct FileKey: Hashable {
+        var device: Int32
+        var fileID: UInt64
+    }
+
+    private func updatePortRows() {
+        let filter = portFilter.trimmingCharacters(in: .whitespaces)
+        portRows = (holders[.port] ?? []).flatMap { holder in
+            Dictionary(grouping: holder.ports) { "\($0.port):\($0.transport.rawValue):\($0.pid)" }.values
+                .compactMap { ports -> PortRow? in
+                    guard let first = ports.first else { return nil }
+                    return PortRow(
+                        holder: holder, port: first.port, transport: first.transport,
+                        isLocalOnly: ports.allSatisfy(\.isLocalOnly),
+                        addresses: ports.map { $0.address.isEmpty ? "every address" : $0.address }.sorted(),
+                        process: holder.processes.first { $0.pid == first.pid }
+                    )
+                }
+        }
+        .filter { row in
+            (showsUDP || row.transport == .tcp)
+                && (filter.isEmpty || String(row.port).hasPrefix(filter)
+                    || row.holder.name.localizedCaseInsensitiveContains(filter))
+        }
+        .sorted { ($0.port, $0.id) < ($1.port, $1.id) }
+    }
+
+    private func updateSleepGroups() {
+        guard let blockers else {
+            sleepGroups = []
+            return
+        }
+        let groups = Dictionary(grouping: blockers) { entry in
+            // Two command-line programs with the same name are still two programs.
+            entry.process?.appPath ?? "\(entry.blocker.pid)"
+        }.map { SleepGroup(id: $0.key, blockers: $0.value) }
+        sleepGroups = groups.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 }
 
@@ -405,7 +474,7 @@ struct UsingView: View {
             } else {
                 List(holders) { holder in
                     HolderRow(
-                        holder: holder, detail: "\(Self.distinct(holder.files).counted("deleted file")) still open",
+                        holder: holder, detail: "\(holder.distinctFiles.counted("deleted file")) still open",
                         value: "up to \(holder.size.formattedSize)"
                     ) { state.didQuit($0) } more: {
                         Text(
@@ -427,58 +496,19 @@ struct UsingView: View {
         }
     }
 
-    private static func distinct(_ files: [OpenFile]) -> Int {
-        Set(files.map { "\($0.device):\($0.fileID)" }).count
-    }
-
     // MARK: Ports
-
-    private struct PortRow: Identifiable {
-        var holder: UsingModel.Holder
-        var port: UInt16
-        var transport: ListeningPort.Transport
-        var isLocalOnly: Bool
-        var addresses: [String]
-        var process: RunningProcess?
-        var id: String {
-            "\(holder.id):\(port):\(transport.rawValue):\(process?.pid ?? 0)"
-        }
-    }
-
-    private var portRows: [PortRow] {
-        let filter = state.portFilter.trimmingCharacters(in: .whitespaces)
-        return (state.holders[.port] ?? []).flatMap { holder in
-            Dictionary(grouping: holder.ports) { "\($0.port):\($0.transport.rawValue):\($0.pid)" }.values
-                .compactMap { ports -> PortRow? in
-                    guard let first = ports.first else { return nil }
-                    return PortRow(
-                        holder: holder, port: first.port, transport: first.transport,
-                        isLocalOnly: ports.allSatisfy(\.isLocalOnly),
-                        addresses: ports.map { $0.address.isEmpty ? "every address" : $0.address }.sorted(),
-                        process: holder.processes.first { $0.pid == first.pid }
-                    )
-                }
-        }
-        .filter { row in
-            (state.showsUDP || row.transport == .tcp)
-                &&
-                (filter.isEmpty || String(row.port).hasPrefix(filter) || row.holder.name
-                    .localizedCaseInsensitiveContains(filter))
-        }
-        .sorted { ($0.port, $0.id) < ($1.port, $1.id) }
-    }
 
     @ViewBuilder private var portList: some View {
         if state.holders[.port] == nil {
             Loading()
-        } else if portRows.isEmpty {
+        } else if state.portRows.isEmpty {
             EmptyResult(
                 title: state.portFilter.isEmpty ? "No open ports" : "Nothing on “\(state.portFilter)”",
                 symbol: "network",
                 text: state.hiddenProcesses == 0 ? "No program is waiting there." : "None of your own programs is waiting there."
             )
         } else {
-            List(portRows) { row in
+            List(state.portRows) { row in
                 PortRowView(
                     port: row.port, transport: row.transport, isLocalOnly: row.isLocalOnly,
                     addresses: row.addresses, name: row.holder.name,
@@ -490,20 +520,6 @@ struct UsingView: View {
 
     // MARK: Sleep
 
-    private struct SleepGroup: Identifiable {
-        var id: String
-        var blockers: [UsingModel.Blocker]
-    }
-
-    private static func sleepGroups(_ blockers: [UsingModel.Blocker]) -> [SleepGroup] {
-        func key(_ entry: UsingModel.Blocker) -> String {
-            // Two command-line programs with the same name are still two programs.
-            entry.process?.appPath ?? "\(entry.blocker.pid)"
-        }
-        let groups = Dictionary(grouping: blockers, by: key).map { SleepGroup(id: $0.key, blockers: $0.value) }
-        return groups.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
-    }
-
     @ViewBuilder private var sleepList: some View {
         if let blockers = state.blockers {
             if blockers.isEmpty {
@@ -513,7 +529,7 @@ struct UsingView: View {
                     text: "No program is asking this Mac to stay awake."
                 )
             } else {
-                List(Self.sleepGroups(blockers)) { group in SleepRow(group: group.blockers) { state.didQuit($0) } }
+                List(state.sleepGroups) { group in SleepRow(group: group.blockers) { state.didQuit($0) } }
             }
         } else {
             Loading()
@@ -534,7 +550,7 @@ private struct HolderRow<More: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                if let process = holder.processes.first { IconView(image: PathIcon.image(of: process), size: 32) }
+                if let process = holder.processes.first { IconView(process: process, size: 32) }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text(holder.name).fontWeight(.medium).lineLimit(1)
@@ -559,21 +575,6 @@ private struct HolderRow<More: View>: View {
     }
 }
 
-struct DisclosureChevron: View {
-    @Binding var isExpanded: Bool
-
-    var body: some View {
-        Button {
-            withAnimation(.smooth(duration: 0.2)) { isExpanded.toggle() }
-        } label: {
-            Image(systemName: "chevron.right").rotationEffect(.degrees(isExpanded ? 90 : 0))
-                .foregroundStyle(.secondary).frame(width: 20, height: 20).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(isExpanded ? "Hide details" : "Show details")
-    }
-}
-
 private struct PortRowView: View {
     @Environment(AppModel.self) private var model
     let port: UInt16
@@ -592,7 +593,7 @@ private struct PortRowView: View {
                 // No thousands separator: it's a name, not an amount.
                 Text(verbatim: "\(port)").font(.system(.title3, design: .rounded, weight: .semibold)).monospacedDigit()
                     .frame(width: 62, alignment: .trailing)
-                if let process { IconView(image: PathIcon.image(of: process)) }
+                if let process { IconView(process: process) }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).fontWeight(.medium).lineLimit(1)
                     Text(subtitle).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -658,7 +659,7 @@ private struct SleepRow: View {
         let process = group.first?.process
         let name = process?.displayName ?? "A process that already quit"
         HStack(alignment: .top, spacing: 12) {
-            if let process { IconView(image: PathIcon.image(of: process), size: 32) }
+            if let process { IconView(process: process, size: 32) }
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(name).fontWeight(.medium).lineLimit(1)

@@ -155,7 +155,7 @@ private struct BasketContents: View {
     private func row(_ item: Basket.Item) -> some View {
         HStack(spacing: 10) {
             if let tree = model.basket.currentTree(for: item) {
-                Image(nsImage: ItemIcon.image(for: item.node, in: tree)).resizable().frame(width: 20, height: 20)
+                ItemIconView(node: item.node, tree: tree, size: 20)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name).lineLimit(1).truncationMode(.middle)
