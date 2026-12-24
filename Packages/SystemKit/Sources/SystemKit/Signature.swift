@@ -31,6 +31,16 @@ public enum Signature: Codable, Sendable, Hashable {
         return requirement
     }()
 
+    /// Faster than `of(_:)` when only checking whether Apple signed it: skips copying certificates.
+    public static func isApple(_ path: String) -> Bool {
+        var code: SecStaticCode?
+        guard let appleRequirement,
+              SecStaticCodeCreateWithPath(URL(filePath: path) as CFURL, [], &code) == errSecSuccess, let code
+        else { return false }
+        let flags = SecCSFlags(rawValue: kSecCSDoNotValidateResources | kSecCSDoNotValidateExecutable)
+        return SecStaticCodeCheckValidity(code, flags, appleRequirement) == errSecSuccess
+    }
+
     /// Says who signed it. Doesn't check every file inside an app, which would take very long.
     public static func of(_ path: String) -> Signature {
         var code: SecStaticCode?

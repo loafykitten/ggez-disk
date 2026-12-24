@@ -24,26 +24,38 @@ public enum MachO {
         let descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
-        var header = [UInt8](repeating: 0, count: 4096)
-        let count = pread(descriptor, &header, header.count, 0)
-        return count >= 8 ? architectures(in: header[..<count]) : nil
+        // At most 29 fat_arch_64 entries (8 + 29 * 32 = 936 bytes) fit well within 1024 bytes.
+        return withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 1024) { buffer in
+            let count = pread(descriptor, buffer.baseAddress, buffer.count, 0)
+            guard count >= 8 else { return nil }
+            return architectures(in: UnsafeBufferPointer(rebasing: buffer[..<count]))
+        }
     }
 
     static func architectures(in header: ArraySlice<UInt8>) -> Architectures? {
-        let bytes = Array(header)
+        if let parsed = header.withContiguousStorageIfAvailable({ architectures(in: $0) }) { return parsed }
+        return Array(header).withUnsafeBufferPointer { architectures(in: $0) }
+    }
+
+    static func architectures(in bytes: UnsafeBufferPointer<UInt8>) -> Architectures? {
+        let length = bytes.count
+        guard length >= 8 else { return nil }
         func big(_ offset: Int) -> UInt32 {
-            bytes[offset ..< offset + 4].reduce(0) { $0 << 8 | UInt32($1) }
+            (UInt32(bytes[offset]) << 24)
+                | (UInt32(bytes[offset + 1]) << 16)
+                | (UInt32(bytes[offset + 2]) << 8)
+                | UInt32(bytes[offset + 3])
         }
-        guard bytes.count >= 8 else { return nil }
-        switch big(0) {
+        let magic = big(0)
+        switch magic {
         case 0xCFFA_EDFE, 0xCEFA_EDFE: return kind(big(4).byteSwapped)
         case 0xFEED_FACE, 0xFEED_FACF: return kind(big(4))
         case 0xCAFE_BABE, 0xCAFE_BABF:
             // Java files start with the same four bytes, followed by a version of at least 45.
-            let count = Int(big(4)), size = big(0) == 0xCAFE_BABF ? 32 : 20
+            let count = Int(big(4)), size = magic == 0xCAFE_BABF ? 32 : 20
             guard count > 0, count < 30 else { return nil }
             var result: Architectures = []
-            for index in 0 ..< count where 8 + index * size + 4 <= bytes.count {
+            for index in 0 ..< count where 8 + index * size + 4 <= length {
                 result.formUnion(kind(big(8 + index * size)))
             }
             return result.isEmpty ? nil : result

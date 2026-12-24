@@ -49,15 +49,47 @@ public enum CrashReports {
         for folder in folders {
             for place in [folder, folder + "/Retired"] {
                 for name in AppInventory.contents(place) {
+                    let ext = fileExtension(of: name)
+                    guard ext == "ips" || ext == "diag" || ext == "panic" || ext == "hang" else { continue }
                     let path = place + "/" + name
-                    guard ["ips", "diag", "panic", "hang"].contains((name as NSString).pathExtension),
-                          let data = FileManager.default.contents(atPath: path), data.count < 64 << 20
-                    else { continue }
+                    guard let data = readReport(at: path) else { continue }
                     if let report = parse(data, file: path) { reports.append(report) }
                 }
             }
         }
         return reports.sorted { $0.date > $1.date }
+    }
+
+    private static func fileExtension(of name: String) -> Substring {
+        guard let dot = name.lastIndex(of: ".") else { return "" }
+        return name[name.index(after: dot)...]
+    }
+
+    /// Checks file size before reading, and reads only the first 64 KB of plain-text reports.
+    private static func readReport(at path: String) -> Data? {
+        let fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_size > 0, info.st_size < 64 << 20 else { return nil }
+        var first: UInt8 = 0
+        guard pread(fd, &first, 1, 0) == 1 else { return nil }
+        let limit = first == UInt8(ascii: "{") ? Int(info.st_size) : min(Int(info.st_size), 1 << 16)
+        var data = Data(count: limit)
+        let readCount = data.withUnsafeMutableBytes { buf -> Int in
+            guard let base = buf.baseAddress else { return -1 }
+            var total = 0
+            while total < limit {
+                let n = pread(fd, base + total, limit - total, off_t(total))
+                if n < 0, errno == EINTR { continue }
+                if n <= 0 { break }
+                total += n
+            }
+            return total
+        }
+        guard readCount > 0 else { return nil }
+        if readCount < limit { data.removeSubrange(readCount...) }
+        return data
     }
 
     static func parse(_ data: Data, file: String) -> ProblemReport? {
@@ -183,11 +215,6 @@ public enum CrashReports {
 
     /// "2026-12-23 18:27:46.00 -0600"
     static func date(_ text: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        // Fractions come with two to four digits.
-        let whole = text.replacing(/\.[0-9]+/, with: "")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss xx"
-        return formatter.date(from: whole)
+        DateParsing.parsePOSIXTimestamp(text, allowFractionalAndSpaceBeforeZone: true)
     }
 }

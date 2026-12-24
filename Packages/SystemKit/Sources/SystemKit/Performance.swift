@@ -76,36 +76,58 @@ public struct LoadMeter: Sendable {
     ) -> [AppLoad]? {
         var current: [Key: ProcessUsage] = [:]
         current.reserveCapacity(usage.items.count)
-        let processes = Dictionary(usage.processes.map { ($0.pid, $0) }) { first, _ in first }
+        let aligned = usage.items.count == usage.processes.count
+        var processMap: [Int32: RunningProcess]?
         var apps: [String: AppLoad] = [:]
         let seconds = measured.map { max(
             0.001,
             Double((now - $0).components.seconds) + Double((now - $0).components.attoseconds) / 1e18
         ) }
-        for item in usage.items {
-            guard let process = processes[item.pid] else { continue }
+        for (index, item) in usage.items.enumerated() {
+            let process: RunningProcess
+            if aligned, usage.processes[index].pid == item.pid {
+                process = usage.processes[index]
+            } else {
+                if processMap == nil {
+                    processMap = Dictionary(usage.processes.map { ($0.pid, $0) }) { first, _ in first }
+                }
+                guard let found = processMap?[item.pid] else { continue }
+                process = found
+            }
             let key = Key(pid: item.pid, started: process.started)
             current[key] = item
             // One that started since did all of its work since. One that was only out of sight for a
             // moment didn't, and what it did before must not look like it happened just now.
             let old = before[key]
             let isNew = process.started.map { started in lastWallClock.map { started >= $0 } ?? false } ?? false
-            func rate(_ value: KeyPath<ProcessUsage, UInt64>) -> Double {
+            func rate(_ currentValue: UInt64, _ earlierValue: UInt64) -> Double {
                 guard let seconds, old != nil || isNew else { return 0 }
-                let earlier = old?[keyPath: value] ?? 0
-                return item[keyPath: value] > earlier ? Double(item[keyPath: value] - earlier) / seconds : 0
+                return currentValue > earlierValue ? Double(currentValue - earlierValue) / seconds : 0
             }
-            let place = process.appPath ?? process.path
-            let id = place.isEmpty ? process.displayName : place
-            var app = apps[id] ?? AppLoad(
-                name: process.displayName, path: place, cpu: 0, memory: 0, writing: 0, watts: 0, pids: []
-            )
-            app.cpu += rate(\.cpu) / 1e9
-            app.memory += Int64(clamping: item.memory)
-            app.writing += rate(\.bytesWritten)
-            app.watts += rate(\.energy) / 1e9
-            app.pids.append(item.pid)
-            apps[id] = app
+            let appPath = process.appPath
+            let place = appPath ?? process.path
+            let name: String = if let appPath {
+                Self.appDisplayName(appPath)
+            } else {
+                process.name
+            }
+            let id = place.isEmpty ? name : place
+            let cpuRate = rate(item.cpu, old?.cpu ?? 0) / 1e9
+            let writeRate = rate(item.bytesWritten, old?.bytesWritten ?? 0)
+            let wattRate = rate(item.energy, old?.energy ?? 0) / 1e9
+            let mem = Int64(clamping: item.memory)
+            if apps[id] != nil {
+                apps[id]!.cpu += cpuRate
+                apps[id]!.memory += mem
+                apps[id]!.writing += writeRate
+                apps[id]!.watts += wattRate
+                apps[id]!.pids.append(item.pid)
+            } else {
+                apps[id] = AppLoad(
+                    name: name, path: place, cpu: cpuRate, memory: mem,
+                    writing: writeRate, watts: wattRate, pids: [item.pid]
+                )
+            }
         }
         defer {
             before = current
@@ -113,6 +135,13 @@ public struct LoadMeter: Sendable {
             lastWallClock = clock
         }
         return measured == nil ? nil : Array(apps.values)
+    }
+
+    private static func appDisplayName(_ appPath: String) -> String {
+        let utf8 = appPath.utf8
+        let start = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+        let end = appPath.hasSuffix(".app") ? utf8.index(utf8.endIndex, offsetBy: -4) : utf8.endIndex
+        return String(decoding: utf8[start ..< end], as: UTF8.self)
     }
 
     public mutating func system() -> SystemLoad {

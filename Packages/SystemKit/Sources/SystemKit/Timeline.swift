@@ -168,17 +168,15 @@ public enum Timeline {
             }
         }
         let files = Set(dated.compactMap(\.path))
-        let installed = events.filter { $0.kind == .app }
+        let installedByTitle = Dictionary(grouping: events.filter { $0.kind == .app }, by: \.title)
         for (old, new) in zip(inventories, inventories.dropFirst()) {
             events += new.events(since: old).filter { event in
                 if event.kind == .startupItem, event.change == .appeared, let path = event.path,
                    files.contains(path) { return false }
+                guard event.change != .removed, let matches = installedByTitle[event.title] else { return true }
                 // The App Store and installers already told us, with the exact time.
-                return !installed.contains { known in
-                    known.title == event.title && event.change != .removed
-                        && known.date <= event.date && known.date >= (event.noticedAfter ?? event.date)
-                        .addingTimeInterval(-60)
-                }
+                let earliest = (event.noticedAfter ?? event.date).addingTimeInterval(-60)
+                return !matches.contains { known in known.date <= event.date && known.date >= earliest }
             }
         }
         events += dated + homebrew + settings

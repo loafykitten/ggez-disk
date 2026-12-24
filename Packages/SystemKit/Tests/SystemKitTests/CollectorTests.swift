@@ -139,7 +139,24 @@ struct StartupItemTests {
             .developerName("Developer ID Application: Some Company (US) (ABCDE12345)") == "Some Company (US)")
         #expect(Signature.developerName("Apple Mac OS Application Signing") == "Apple Mac OS Application Signing")
         #expect(Signature.of("/bin/ls") == .apple)
+        #expect(Signature.isApple("/bin/ls"))
         #expect(Signature.of("/etc/hosts") == .none)
+        #expect(!Signature.isApple("/etc/hosts"))
+    }
+
+    @Test func `parses loaded services from launchctl domain print`() throws {
+        let output = """
+        gui/501 = {
+        \ttype = login
+        \tservices = {
+        \t\t       0      0 \tio.example.helper
+        \t\t    1013      - \tcom.apple.syncdefaultsd
+        \t}
+        }
+        """
+        let loaded = try #require(StartupItems.loadedServices(output))
+        #expect(loaded == ["io.example.helper", "com.apple.syncdefaultsd"])
+        #expect(StartupItems.loadedServices("unexpected format") == nil)
     }
 }
 
@@ -199,6 +216,36 @@ struct BackgroundItemTests {
         #expect(items[1].name == "2.com.example.app")
         #expect(items[1].developer == nil)
         #expect(BackgroundItem.parse("error: something else") == nil)
+    }
+
+    @Test func `date parser matches DateFormatter`() {
+        let btmFormatter = DateFormatter()
+        btmFormatter.locale = Locale(identifier: "en_US_POSIX")
+        btmFormatter.dateFormat = "yyyy-MM-dd HH:mm:ssxxx"
+        for text in [
+            "2026-08-05 23:11:15-05:00",
+            "2024-02-29 00:00:00+00:00",
+            "2026-12-31 23:59:59+0530",
+            "2000-02-29 12:34:56Z",
+            "1970-01-01 00:00:00+0000",
+        ] {
+            #expect(BackgroundItem.date(text) == btmFormatter.date(from: text), "mismatch for \(text)")
+        }
+        #expect(BackgroundItem.date("2025-02-29 12:00:00Z") == nil)
+        #expect(BackgroundItem.date("not a date") == nil)
+
+        let crashFormatter = DateFormatter()
+        crashFormatter.locale = Locale(identifier: "en_US_POSIX")
+        crashFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss xx"
+        for text in [
+            "2026-12-23 18:27:46.00 -0600",
+            "2026-12-23 18:29:15.163 -0600",
+            "2024-02-29 01:02:03 +0200",
+        ] {
+            let stripped = text.replacing(/\.[0-9]+/, with: "")
+            #expect(CrashReports.date(text) == crashFormatter.date(from: stripped), "mismatch for \(text)")
+        }
+        #expect(CrashReports.date("2026-12-23 18:27:46. -0600") == nil)
     }
 }
 

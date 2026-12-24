@@ -114,20 +114,28 @@ public struct RecordingResult: Sendable, Hashable {
     public func attributed(with trace: WriteTrace) -> RecordingResult {
         var result = self
         var byName: [Substring: [(path: [UInt8], entry: WriteTrace.Entry)]] = [:]
+        byName.reserveCapacity(trace.entries.count)
+        let dataPrefix = "/System/Volumes/Data/"
         for entry in trace.entries {
-            var name = entry.name
-            // The same file, seen from the other end of a firmlink.
-            if name.hasPrefix("/System/Volumes/Data/") { name = String(name.dropFirst("/System/Volumes/Data".count)) }
-            byName[Self.lastPart(name[...]), default: []].append((Array(name.utf8), entry))
+            let trimmed: Substring = if entry.name.hasPrefix(dataPrefix) {
+                entry.name.dropFirst("/System/Volumes/Data".count)
+            } else {
+                entry.name[...]
+            }
+            byName[Self.lastPart(trimmed), default: []].append((Array(trimmed.utf8), entry))
         }
         func writer(of path: String) -> String? {
-            let bytes = Array(path.utf8)
-            var best: (length: Int, bytes: Int64, name: String)?
-            for candidate in byName[Self.lastPart(path[...])] ?? [] where Self.matches(candidate.path, end: bytes) {
-                let score = (candidate.path.count, candidate.entry.bytes, candidate.entry.process)
-                if best == nil || (score.0, score.1) > (best!.length, best!.bytes) { best = score }
+            guard let candidates = byName[Self.lastPart(path[...])] else { return nil }
+            func find(in bytes: UnsafeBufferPointer<UInt8>) -> String? {
+                var best: (length: Int, bytes: Int64, name: String)?
+                for candidate in candidates where Self.matches(candidate.path, end: bytes) {
+                    let score = (candidate.path.count, candidate.entry.bytes, candidate.entry.process)
+                    if best == nil || (score.0, score.1) > (best!.length, best!.bytes) { best = score }
+                }
+                return best?.name
             }
-            return best?.name
+            if let matched = path.utf8.withContiguousStorageIfAvailable({ find(in: $0) }) { return matched }
+            return Array(path.utf8).withUnsafeBufferPointer { find(in: $0) }
         }
         for index in result.newFiles.indices {
             result.newFiles[index].writer = writer(of: result.newFiles[index].path)
@@ -152,16 +160,27 @@ public struct RecordingResult: Sendable, Hashable {
     }
 
     private static func lastPart(_ path: Substring) -> Substring {
-        path.lastIndex(of: "/").map { path[path.index(after: $0)...] } ?? path
+        let utf8 = path.utf8
+        guard let slash = utf8.lastIndex(of: UInt8(ascii: "/")) else { return path }
+        return path[utf8.index(after: slash)...]
     }
 
     /// Whole parts only, unless the name was cut off: "b/c" is the end of "/a/b/c", but not of "/a/xb/c".
     static func matches(_ name: [UInt8], end path: [UInt8]) -> Bool {
-        guard name.count <= path.count, path.suffix(name.count).elementsEqual(name) else { return false }
-        if name.count == path.count { return true }
+        path.withUnsafeBufferPointer { matches(name, end: $0) }
+    }
+
+    private static func matches(_ name: [UInt8], end path: UnsafeBufferPointer<UInt8>) -> Bool {
+        let nCount = name.count, pCount = path.count
+        guard nCount <= pCount else { return false }
+        let start = pCount - nCount
+        for i in 0 ..< nCount where path[start + i] != name[i] {
+            return false
+        }
+        if nCount == pCount { return true }
         if name.first == UInt8(ascii: "/") { return false }
         // Long names lose their beginning, in the middle of a part.
-        return path[path.count - name.count - 1] == UInt8(ascii: "/") || name.count > 120
+        return path[start - 1] == UInt8(ascii: "/") || nCount > 120
     }
 
     // MARK: Where
@@ -169,6 +188,33 @@ public struct RecordingResult: Sendable, Hashable {
     /// The folders that say most about where things went. Starts at the top, and opens up the
     /// biggest folder as long as that tells more.
     public func places(limit: Int = 14) -> [Place] {
+        guard !newFiles.isEmpty else { return [] }
+        // Group files by their direct parent folder first, so 100k files in 500 folders only walk
+        // the directory tree 500 times instead of 100,000 times.
+        struct Bucket {
+            var size: Int64 = 0
+            var files = 0
+            var writers: [String: Int64] = [:]
+        }
+        var buckets: [Substring: Bucket] = [:]
+        for file in newFiles {
+            let utf8 = file.path.utf8
+            let parent: Substring = if let slash = utf8.lastIndex(of: UInt8(ascii: "/")) {
+                file.path[..<slash]
+            } else {
+                ""
+            }
+            if buckets[parent] != nil {
+                buckets[parent]!.size += file.size
+                buckets[parent]!.files += 1
+                if let writer = file.writer { buckets[parent]!.writers[writer, default: 0] += max(1, file.size) }
+            } else {
+                var writers: [String: Int64] = [:]
+                if let writer = file.writer { writers[writer] = max(1, file.size) }
+                buckets[parent] = Bucket(size: file.size, files: 1, writers: writers)
+            }
+        }
+
         final class Node {
             var size: Int64 = 0
             var files = 0
@@ -178,24 +224,24 @@ public struct RecordingResult: Sendable, Hashable {
             var writers: [String: Int64] = [:]
         }
         let root = Node()
-        for file in newFiles {
-            var node = root
-            let parts = file.path.split(separator: "/")
-            /// Files with no size still count, or they'd vanish from the list of writers.
-            func add(to node: Node) {
-                node.size += file.size
-                node.files += 1
-                if let writer = file.writer { node.writers[writer, default: 0] += max(1, file.size) }
+        func addBucket(_ bucket: Bucket, to node: Node) {
+            node.size += bucket.size
+            node.files += bucket.files
+            for (writer, amount) in bucket.writers {
+                node.writers[writer, default: 0] += amount
             }
-            add(to: node)
-            for part in parts.dropLast() {
+        }
+        for (parentPath, bucket) in buckets {
+            var node = root
+            addBucket(bucket, to: node)
+            for part in parentPath.split(separator: "/") {
                 let next = node.children[part] ?? Node()
                 node.children[part] = next
                 node = next
-                add(to: node)
+                addBucket(bucket, to: node)
             }
-            node.ownSize += file.size
-            node.ownFiles += 1
+            node.ownSize += bucket.size
+            node.ownFiles += bucket.files
         }
         guard root.files > 0 else { return [] }
 
@@ -242,8 +288,17 @@ public final class FileRecorder: Sendable {
 
         init(path: String, id: UInt64) {
             // "/Volumes/Name/…" is on the drive "Name". Everything else is on the startup drive.
-            let parts = path.split(separator: "/", maxSplits: 2)
-            drive = parts.count > 2 && parts[0] == "Volumes" ? parts[1] : ""
+            let prefix = "/Volumes/"
+            if path.hasPrefix(prefix) {
+                let after = path.dropFirst(prefix.count)
+                if let slash = after.utf8.firstIndex(of: UInt8(ascii: "/")), slash > after.startIndex {
+                    drive = after[..<slash]
+                } else {
+                    drive = ""
+                }
+            } else {
+                drive = ""
+            }
             self.id = id
         }
     }
@@ -279,13 +334,7 @@ public final class FileRecorder: Sendable {
             guard let info else { return }
             let recorder = Unmanaged<FileRecorder>.fromOpaque(info).takeUnretainedValue()
             let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue()
-            let files = ((list as? [[String: Any]]) ?? []).map { entry in
-                (
-                    path: entry[kFSEventStreamEventExtendedDataPathKey] as? String ?? "",
-                    id: (entry[kFSEventStreamEventExtendedFileIDKey] as? NSNumber)?.uint64Value
-                )
-            }
-            recorder.note(files, UnsafeBufferPointer(start: flags, count: count))
+            recorder.note(list, UnsafeBufferPointer(start: flags, count: count))
         }
         guard let reference = FSEventStreamCreate(
             nil, callback, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3,
@@ -303,23 +352,42 @@ public final class FileRecorder: Sendable {
 
     deinit { close() }
 
-    private func note(_ files: [(path: String, id: UInt64?)], _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
+    private nonisolated(unsafe) static let pathKey = Unmanaged
+        .passRetained(kFSEventStreamEventExtendedDataPathKey as CFString).toOpaque()
+    private nonisolated(unsafe) static let fileIDKey = Unmanaged
+        .passRetained(kFSEventStreamEventExtendedFileIDKey as CFString).toOpaque()
+
+    private func note(_ list: CFArray, _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
         let lost = UInt32(
             kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
                 | kFSEventStreamEventFlagKernelDropped
         )
+        let entryCount = min(CFArrayGetCount(list), flags.count)
         notes.withLock { notes in
-            for (file, flags) in zip(files, flags) {
-                let path = file.path
-                if flags & lost != 0 { notes.isIncomplete = true }
-                guard flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 else { continue }
+            for index in 0 ..< entryCount {
+                let eventFlags = flags[index]
+                if eventFlags & lost != 0 { notes.isIncomplete = true }
+                guard eventFlags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 else { continue }
+                guard let rawDict = CFArrayGetValueAtIndex(list, index) else { continue }
+                let dict = unsafeBitCast(rawDict, to: CFDictionary.self)
+                guard let rawPath = CFDictionaryGetValue(dict, Self.pathKey) else { continue }
+                let path = unsafeBitCast(rawPath, to: CFString.self) as String
                 if notes.paths[path] == nil, notes.paths.count >= Self.maximumFiles {
                     notes.isIncomplete = true
                     continue
                 }
-                notes.paths[path, default: 0] |= flags
-                let isNew = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemCloned) != 0
-                if isNew, let id = file.id { notes.created.insert(FileKey(path: path, id: id)) }
+                notes.paths[path, default: 0] |= eventFlags
+                let isNew = eventFlags & UInt32(
+                    kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemCloned
+                ) !=
+                    0
+                if isNew, let rawID = CFDictionaryGetValue(dict, Self.fileIDKey) {
+                    var value: Int64 = 0
+                    let number = unsafeBitCast(rawID, to: CFNumber.self)
+                    if CFNumberGetValue(number, .sInt64Type, &value) {
+                        notes.created.insert(FileKey(path: path, id: UInt64(bitPattern: value)))
+                    }
+                }
             }
         }
     }
@@ -348,10 +416,20 @@ public final class FileRecorder: Sendable {
         let notes = notes.withLock(\.self)
         var new: [RecordingResult.File] = [], changed: [RecordingResult.File] = [], gone = 0
         var seen: Set<UInt64> = []
+        seen.reserveCapacity(notes.paths.count)
+        let ignoredPrefixes = ignored.map { $0 + "/" }
+        let dataPrefix = "/System/Volumes/Data/"
+        let dataPrefixLen = "/System/Volumes/Data".count
+        let written = UInt32(
+            kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemCreated
+                | kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemCloned
+        )
+        let baseStart = started.timeIntervalSince1970
+        var secondsOnlyByDevice: [dev_t: Bool] = [:]
         for (raw, flags) in notes.paths {
-            let path = raw
-                .hasPrefix("/System/Volumes/Data/") ? String(raw.dropFirst("/System/Volumes/Data".count)) : raw
-            if ignored.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { continue }
+            let path = raw.hasPrefix(dataPrefix) ? String(raw.dropFirst(dataPrefixLen)) : raw
+            if !ignored.isEmpty,
+               zip(ignored, ignoredPrefixes).contains(where: { path == $0 || path.hasPrefix($1) }) { continue }
             var info = stat()
             guard lstat(path, &info) == 0 else {
                 if errno == ENOENT { gone += 1 }
@@ -363,16 +441,21 @@ public final class FileRecorder: Sendable {
             guard seen.insert(key).inserted else { continue }
             let file = RecordingResult.File(path: path, size: Int64(info.st_blocks) * 512)
             let born = Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9
-            let written = UInt32(
-                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemCreated |
-                    kFSEventStreamEventFlagItemRenamed
-                    | kFSEventStreamEventFlagItemCloned
-            )
             // Unpacked files get the dates they were packed with, and then macOS moves the date they were
             // made back to exactly that. Notices alone don't prove it: macOS can repeat older ones.
             let touched = Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9
-            // Older formats only know whole seconds.
-            let start = started.timeIntervalSince1970 - (Self.knowsOnlySeconds(info, path) ? 1 : 0)
+            // Older formats only know whole seconds. Cache per device to avoid repeated statfs calls.
+            var wholeSecondsOnly = false
+            if info.st_birthtimespec.tv_nsec == 0 {
+                if let cached = secondsOnlyByDevice[info.st_dev] {
+                    wholeSecondsOnly = cached
+                } else {
+                    let result = Self.knowsOnlySeconds(info, path)
+                    secondsOnlyByDevice[info.st_dev] = result
+                    wholeSecondsOnly = result
+                }
+            }
+            let start = baseStart - (wholeSecondsOnly ? 1 : 0)
             let isUnpacked = notes.created.contains(FileKey(path: path, id: info.st_ino)) && touched >= start
                 && info.st_mtimespec.tv_sec == info.st_birthtimespec.tv_sec
                 && info.st_mtimespec.tv_nsec == info.st_birthtimespec.tv_nsec

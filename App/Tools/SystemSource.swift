@@ -1,6 +1,7 @@
 import Foundation
 import HelperKit
 import ProcessKit
+import Synchronization
 import SystemKit
 
 /// Where the tools get their answers. There's a real one, and one with made-up data for tests and
@@ -37,9 +38,16 @@ nonisolated struct ProcessDetails: Hashable {
     var ancestors: [String] = []
 }
 
-nonisolated struct LiveSource: SystemSource {
+final nonisolated class LiveSource: SystemSource {
     let helper: HelperLink
     let storage: URL
+    /// Reused across clicks in the Apps tool; cleared whenever the app list is reloaded.
+    private let libraryIndex = Mutex<AppInventory.LibraryIndex?>(nil)
+
+    init(helper: HelperLink, storage: URL) {
+        self.helper = helper
+        self.storage = storage
+    }
 
     /// The helper sees every process. Without it, or if it fails, the app looks itself.
     private func ask<Item: Codable & Sendable>(
@@ -107,10 +115,12 @@ nonisolated struct LiveSource: SystemSource {
     }
 
     func timeline() async -> [SystemEvent] {
-        let startup = await StartupItems.current()
         let store = InventoryStore(file: storage.appending(path: "Inventory.json"))
         return await inBackground { _ in
-            let inventories = store.add(Inventory(apps: AppInventory.apps(), startupItems: startup))
+            let apps = AppInventory.apps()
+            // Timeline only needs the installed plist files, not live launchd state or signatures.
+            let startup = StartupItems.installed(apps: apps.map(\.path))
+            let inventories = store.add(Inventory(apps: apps, startupItems: startup))
             return Timeline.events(
                 inventories: inventories, startupItems: startup, installHistory: Timeline.installHistoryData(),
                 homebrew: Timeline.homebrew(), settings: Timeline.settings()
@@ -143,12 +153,21 @@ nonisolated struct LiveSource: SystemSource {
     }
 
     func apps() async -> [InstalledApp] {
-        await inBackground { _ in AppInventory.apps() }
+        libraryIndex.withLock { $0 = nil }
+        return await inBackground { _ in AppInventory.apps() }
     }
 
     func related(to app: InstalledApp) async -> [RelatedItem] {
         await inBackground { flag in
-            AppInventory.related(to: app).map { item in
+            let index: AppInventory.LibraryIndex
+            if let cached = self.libraryIndex.withLock(\.self) {
+                index = cached
+            } else {
+                let built = AppInventory.LibraryIndex()
+                self.libraryIndex.withLock { $0 = built }
+                index = built
+            }
+            return index.related(to: app).map { item in
                 var item = item
                 let size = FolderSize.measure(item.path) { flag.isSet }
                 (item.size, item.isIncomplete) = (size.allocated, size.unreadable > 0)
