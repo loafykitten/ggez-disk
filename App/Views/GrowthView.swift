@@ -4,6 +4,11 @@ import SwiftUI
 
 /// What keeps coming back or growing, over all saved scans.
 struct GrowthView: View {
+    private struct LoadKey: Hashable {
+        var baseline: UUID?
+        var revision: Int
+    }
+
     let session: ScanSession
     let tree: FileTree
 
@@ -34,7 +39,9 @@ struct GrowthView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: session.changes.result?.baseline.id) { await session.changes.loadGrowth() }
+        .task(id: LoadKey(baseline: session.changes.result?.baseline.id, revision: session.revision)) {
+            await session.changes.loadGrowth()
+        }
     }
 
     private func message(_ title: String, _ symbol: String, _ text: String) -> some View {
@@ -48,8 +55,9 @@ struct GrowthView: View {
         if !items.isEmpty {
             Section(title) {
                 ForEach(items) { item in
-                    let node = tree
-                        .node(at: (tree.rootPath == "/" ? "" : tree.rootPath) + "/" + item.path.joined(separator: "/"))
+                    let path = (tree.rootPath == "/" ? "" : tree.rootPath) + "/" + item.path.joined(separator: "/")
+                    // Something else can be in its place by now.
+                    let node = tree.node(at: path).flatMap { tree.isDirectory($0) == item.isFolder ? $0 : nil }
                     GrowthRow(session: session, tree: tree, item: item, node: node).tag(node ?? .max)
                         .selectionDisabled(node == nil)
                 }
@@ -101,8 +109,8 @@ private struct GrowthRow: View {
     private var detail: String {
         switch item.pattern {
         case let .comesBack(times, days):
-            let time = days < 1.5 ? "within a day" : "within \(Int(days.rounded(.up))) days"
-            return times == 1 ? "came back once, \(time)" : "came back \(times) times, \(time)"
+            let time = days < 1 ? "in under a day" : "in \(Int(days.rounded(.up)).counted("day"))"
+            return times == 1 ? "came back once, \(time)" : "came back \(times) times, once \(time)"
         case .keepsGrowing:
             return "over \(item.points.count) scans"
         }

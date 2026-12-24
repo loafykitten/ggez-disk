@@ -20,8 +20,9 @@ nonisolated protocol SystemSource: Sendable {
     func timeline() async -> [SystemEvent]
     func crashes() async -> [ProblemReport]
     func drives() async -> [PhysicalDrive]
-    func backup() async -> BackupState
-    func snapshots() async -> [LocalSnapshot]
+    /// Nil if macOS couldn't say, which isn't the same as "none".
+    func backup() async -> BackupState?
+    func snapshots() async -> [LocalSnapshot]?
     func permissions() async -> Result<[PermissionGrant], Permissions.Problem>
     func apps() async -> [InstalledApp]
     func related(to app: InstalledApp) async -> [RelatedItem]
@@ -76,6 +77,9 @@ nonisolated struct LiveSource: SystemSource {
                 details.ancestors.append(next.displayName)
                 parent = next.parent
             }
+            // The number may have gone to another program meanwhile. Better nothing than its details.
+            guard let now = ProcessList.process(process.pid), now.started == process.started, now.path == process.path
+            else { return ProcessDetails() }
             return details
         }
     }
@@ -122,11 +126,11 @@ nonisolated struct LiveSource: SystemSource {
         await DriveHealth.drives()
     }
 
-    func backup() async -> BackupState {
+    func backup() async -> BackupState? {
         await DriveHealth.backup()
     }
 
-    func snapshots() async -> [LocalSnapshot] {
+    func snapshots() async -> [LocalSnapshot]? {
         await DriveHealth.snapshots()
     }
 

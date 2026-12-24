@@ -309,8 +309,8 @@ struct DriveHealthTests {
             ["SnapshotName": "com.apple.os.update-ABC", "SnapshotUUID": UUID().uuidString],
             ["SnapshotName": "com.apple.TimeMachine.2026-12-24-130703.local"],
         ]]))
-        #expect(snapshots.map(\.id) == [id])
-        #expect(LocalSnapshots.parse(Data("no".utf8)).isEmpty)
+        #expect(snapshots?.map(\.id) == [id])
+        #expect(LocalSnapshots.parse(Data("no".utf8)) == nil)
         #expect(LocalSnapshots.deleteArguments(id) == [
             "apfs",
             "deleteSnapshot",
@@ -334,12 +334,17 @@ struct PermissionTests {
     @Test func `reads grants`() throws {
         let folder = try TemporaryFolder()
         let path = database(folder, """
-        CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER, last_modified INTEGER, more BLOB);
-        INSERT INTO access VALUES ('kTCCServiceCamera','com.example',0,2,100,NULL),('kTCCServiceMicrophone','/bin/x',1,0,0,NULL),
-        ('kTCCServicePhotos','com.example',0,3,5,NULL),('kTCCServiceCalendar','com.example',0,1,5,NULL);
+        CREATE TABLE access (service TEXT, client TEXT, client_type INTEGER, auth_value INTEGER,
+        last_modified INTEGER, indirect_object_identifier TEXT);
+        INSERT INTO access VALUES ('kTCCServiceCamera','com.example',0,2,100,'UNUSED'),('kTCCServiceMicrophone','/bin/x',1,0,0,NULL),
+        ('kTCCServicePhotos','com.example',0,3,5,NULL),
+        ('kTCCServiceAppleEvents','com.example',0,2,5,'com.a'),('kTCCServiceAppleEvents','com.example',0,2,5,'com.b'),
+        ('kTCCServiceCalendar','com.example',0,1,5,NULL);
         """)
         let grants = try Permissions.read(path, isSystemWide: true)
-        #expect(grants.map(\.answer) == [.allowed, .denied, .limited])
+        #expect(grants.map(\.answer) == [.allowed, .denied, .limited, .allowed, .allowed])
+        #expect(grants.map(\.target) == [nil, nil, nil, "com.a", "com.b"])
+        #expect(Set(grants.map(\.id)).count == 5)
         #expect(grants[1].isPath)
         #expect(grants[1].changed == nil)
         #expect(Permissions.service("kTCCServiceCamera").name == "Camera")

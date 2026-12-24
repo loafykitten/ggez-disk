@@ -20,6 +20,8 @@ public struct Archive: Codable, Sendable, Identifiable, Hashable {
     public var size: Int64
     /// How the last check went.
     public var wasIntact: Bool?
+    /// Files that were there at the last check but not when it was remembered.
+    public private(set) var added: Int?
     /// Names the file with the checksums. A new one for every time the folder is remembered, so a
     /// half-finished renewal can't leave old facts beside new checksums.
     var recordsID: UUID?
@@ -38,6 +40,10 @@ public struct Archive: Codable, Sendable, Identifiable, Hashable {
         self.fileCount = fileCount
         self.size = size
         self.wasIntact = wasIntact
+    }
+
+    mutating func noteAdded(_ count: Int) {
+        added = count
     }
 
     /// Where it is now. Nil if its drive isn't connected. Can wait for a slow drive, so not on the
@@ -298,6 +304,7 @@ public final class ArchiveChecker: Sendable {
         var updated = archive
         updated.checked = .now
         updated.wasIntact = report.isIntact
+        updated.noteAdded(report.added)
         try save(updated)
         return report
     }

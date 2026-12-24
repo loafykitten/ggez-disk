@@ -36,7 +36,7 @@ public struct HelperJobs: Sendable {
             return try encoder.encode(paths.map(Self.measure))
         case let .deleteSnapshot(id):
             let list = try LocalSnapshots.parse(output("/usr/sbin/diskutil", LocalSnapshots.listArguments, timeout: 60))
-            guard list.contains(where: { $0.id == id })
+            guard list?.contains(where: { $0.id == id }) == true
             else { throw HelperError("That snapshot isn't there any more.") }
             _ = try output("/usr/sbin/diskutil", LocalSnapshots.deleteArguments(id), timeout: 120)
             return try encoder.encode(true)

@@ -19,16 +19,22 @@ final class StartupModel {
         self.system = system
     }
 
+    /// Goes up with every look, so an earlier one that takes longer can't replace a later one.
+    @ObservationIgnored private var latest = 0
+
     func load() async {
-        guard !isLoading else { return }
+        latest += 1
+        let number = latest
         isLoading = true
-        defer { isLoading = false }
+        defer { if number == latest { isLoading = false } }
         async let items = system.source.startupItems()
         async let background = system.source.backgroundItems()
-        (self.items, self.background) = await (items, background)
+        let found = await (items, background)
+        if number == latest { (self.items, self.background) = found }
     }
 
     func set(_ item: StartupItem, isOn: Bool) async {
+        guard canSwitch(item), changing.isEmpty else { return }
         changing.insert(item.id)
         defer { changing.remove(item.id) }
         message = nil
@@ -38,12 +44,19 @@ final class StartupModel {
             message = error.message
         }
         // What macOS says counts, not what was asked for.
-        let fresh = await system.source.startupItems()
-        items = fresh
+        await load()
     }
 
     func canSwitch(_ item: StartupItem) -> Bool {
-        item.canSwitch && item.label != Helper.label && (item.scope != .system || system.helper.isReady)
+        item.canSwitch && item.label != Helper
+            .label && !isAmbiguous(item) && (item.scope != .system || system.helper.isReady)
+    }
+
+    /// Two files can use the same name. macOS runs only one of them, and a switch would be about
+    /// whichever that is.
+    func isAmbiguous(_ item: StartupItem) -> Bool {
+        let target = item.target(user: 0)
+        return (items ?? []).count { $0.target(user: 0) == target } > 1
     }
 
     /// From Apple's list, those that aren't already there as a file.
@@ -177,7 +190,8 @@ private struct StartupRow: View {
                         "On",
                         isOn: Binding(get: { item.isOn }, set: { isOn in Task { await model.set(item, isOn: isOn) } })
                     )
-                    .toggleStyle(.switch).labelsHidden().controlSize(.small).disabled(!model.canSwitch(item))
+                    .toggleStyle(.switch).labelsHidden().controlSize(.small)
+                    .disabled(!model.canSwitch(item) || !model.changing.isEmpty)
                     .help(switchHelp)
                     .accessibilityLabel("\(item.label) starts by itself")
                 }
@@ -234,6 +248,11 @@ private struct StartupRow: View {
 
     private var switchHelp: String {
         if item.label == Helper.label { return "GGEZ System's own helper. Remove it under GGEZ System › Helper…" }
+        if model
+            .isAmbiguous(item)
+        {
+            return "Another file uses the same name, so it isn't clear which one would be switched."
+        }
         if item.isFromApple { return "Part of macOS" }
         if !item.canSwitch { return "Belongs to an app. Switch it there or in System Settings." }
         return model.canSwitch(item) ? "Whether macOS starts it" : "Needs the helper"

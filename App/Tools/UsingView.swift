@@ -114,6 +114,7 @@ final class UsingModel {
     }
 
     func eject(_ volume: Volume) async {
+        guard !isEjecting else { return }
         isEjecting = true
         message = nil
         namedBlocker = nil
@@ -222,7 +223,9 @@ struct UsingView: View {
             Divider()
             content
         }
-        .task(id: LoadKey(question: using.question, drive: using.drive)) { await using.load() }
+        .task(id: LoadKey(question: using.question, drive: using.drive, hasHelper: model.system.helper.isReady)) {
+            await using.load()
+        }
         .onChange(of: drives.map(\.mountPath), initial: true) { _, mounts in
             if using.drive == nil || !mounts.contains(using.drive ?? "") { using.choose(mounts.first) }
         }
@@ -231,11 +234,12 @@ struct UsingView: View {
     private struct LoadKey: Hashable {
         var question: UsingModel.Question
         var drive: String?
+        var hasHelper: Bool
     }
 
     private var note: String {
         switch state.question {
-        case .drive: "Programs with something open on a drive. macOS won't eject it while they do."
+        case .drive: "Programs with something open on a drive. That often keeps macOS from ejecting it."
         case .space: "Deleted files keep their space until every program that has them open lets go."
         case .port: "Programs waiting for connections. Useful when a server says its port is taken."
         case .sleep: "Programs that asked macOS to stay awake."
@@ -249,7 +253,7 @@ struct UsingView: View {
                 Picker("Drive", selection: Binding(get: { state.drive }, set: { state.choose($0) })) {
                     ForEach(drives) { Text($0.name).tag(String?.some($0.mountPath)) }
                 }
-                .labelsHidden().fixedSize()
+                .labelsHidden().fixedSize().disabled(state.isEjecting)
                 if let volume = drives.first(where: { $0.mountPath == state.drive }) {
                     Button("Eject", systemImage: "eject") { Task { await state.eject(volume) } }
                         .disabled(state.isEjecting)
@@ -288,7 +292,7 @@ struct UsingView: View {
             if holders.isEmpty {
                 EmptyResult(
                     title: "Nothing seems to be using it", symbol: "checkmark.circle",
-                    text: model.system.helper.isReady
+                    text: state.hiddenProcesses == 0
                         ? "No program has anything open on this drive."
                         : "None of your own programs has anything open on this drive. Eject shows who macOS blames, if anyone."
                 )
@@ -344,7 +348,9 @@ struct UsingView: View {
                 EmptyResult(
                     title: "Nothing is held back",
                     symbol: "checkmark.circle",
-                    text: "No deleted files are still taking up space."
+                    text: state.hiddenProcesses == 0
+                        ? "No deleted files are still taking up space."
+                        : "None of your own programs holds on to deleted files."
                 )
             } else {
                 List(holders) { holder in
@@ -382,6 +388,7 @@ struct UsingView: View {
         var port: UInt16
         var transport: ListeningPort.Transport
         var isLocalOnly: Bool
+        var addresses: [String]
         var process: RunningProcess?
         var id: String {
             "\(holder.id):\(port):\(transport.rawValue):\(process?.pid ?? 0)"
@@ -397,6 +404,7 @@ struct UsingView: View {
                     return PortRow(
                         holder: holder, port: first.port, transport: first.transport,
                         isLocalOnly: ports.allSatisfy(\.isLocalOnly),
+                        addresses: ports.map { $0.address.isEmpty ? "every address" : $0.address }.sorted(),
                         process: holder.processes.first { $0.pid == first.pid }
                     )
                 }
@@ -417,12 +425,13 @@ struct UsingView: View {
             EmptyResult(
                 title: state.portFilter.isEmpty ? "No open ports" : "Nothing on “\(state.portFilter)”",
                 symbol: "network",
-                text: model.system.helper.isReady ? "No program is waiting there." : "None of your own programs is waiting there."
+                text: state.hiddenProcesses == 0 ? "No program is waiting there." : "None of your own programs is waiting there."
             )
         } else {
             List(portRows) { row in
                 PortRowView(
-                    port: row.port, transport: row.transport, isLocalOnly: row.isLocalOnly, name: row.holder.name,
+                    port: row.port, transport: row.transport, isLocalOnly: row.isLocalOnly,
+                    addresses: row.addresses, name: row.holder.name,
                     process: row.process
                 ) { state.didQuit($0) }
             }
@@ -438,8 +447,8 @@ struct UsingView: View {
 
     private static func sleepGroups(_ blockers: [UsingModel.Blocker]) -> [SleepGroup] {
         func key(_ entry: UsingModel.Blocker) -> String {
-            guard let process = entry.process else { return "\(entry.blocker.pid)" }
-            return process.appPath ?? process.name
+            // Two command-line programs with the same name are still two programs.
+            entry.process?.appPath ?? "\(entry.blocker.pid)"
         }
         let groups = Dictionary(grouping: blockers, by: key).map { SleepGroup(id: $0.key, blockers: $0.value) }
         return groups.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
@@ -486,7 +495,7 @@ private struct HolderRow<More: View>: View {
                 .layoutPriority(1)
                 Spacer(minLength: 8)
                 if let value { Text(value).monospacedDigit() }
-                QuitButton(processes: holder.processes, name: holder.name, onDone: onQuit)
+                QuitButton(processes: holder.processes, onDone: onQuit)
                 DisclosureChevron(isExpanded: $isExpanded)
             }
             if isExpanded {
@@ -520,6 +529,7 @@ private struct PortRowView: View {
     let port: UInt16
     let transport: ListeningPort.Transport
     let isLocalOnly: Bool
+    let addresses: [String]
     let name: String
     let process: RunningProcess?
     let onQuit: (String?) -> Void
@@ -547,11 +557,12 @@ private struct PortRowView: View {
                 )
                 .help(isLocalOnly ? "Only programs on this Mac can connect." :
                     "Other devices can connect, unless a firewall blocks them.")
-                if let process { QuitButton(processes: [process], name: name, onDone: onQuit) }
+                if let process { QuitButton(processes: [process], onDone: onQuit) }
                 DisclosureChevron(isExpanded: $isExpanded)
             }
             if isExpanded, let process {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 5) {
+                    line("Listens on", addresses.formatted(.list(type: .and)))
                     line("Program", process.path)
                     if let folder = details?.folder { line("Folder", folder) }
                     if let command = details?.arguments, !command.isEmpty { line(
@@ -618,7 +629,7 @@ private struct SleepRow: View {
                 Text("since \(since.formatted(.relative(presentation: .named)))").font(.callout)
                     .foregroundStyle(.secondary)
             }
-            if let process { QuitButton(processes: [process], name: name, onDone: onQuit) }
+            QuitButton(processes: Array(Set(group.compactMap(\.process))), onDone: onQuit)
         }
         .padding(.vertical, 6)
     }

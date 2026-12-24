@@ -139,11 +139,13 @@ struct AccessGuide: View {
                 Label("Turn on GGEZ System in the list", systemImage: "2.circle")
                 Label("Choose Quit & Reopen if macOS asks", systemImage: "3.circle")
             }
-            Label("Only sizes and names are read. Nothing leaves this Mac.", systemImage: "lock.shield")
+            Label("Scans read names and sizes, not contents. Nothing leaves this Mac.", systemImage: "lock.shield")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button("Scan Without It") {
-                    UserDefaults.standard.set(true, forKey: "skippedAccessGuide")
+                    if !LaunchOptions.current.isTestMode {
+                        UserDefaults.standard.set(true, forKey: "skippedAccessGuide")
+                    }
                     model.showsAccessGuide = false
                 }
                 .keyboardShortcut(.cancelAction)

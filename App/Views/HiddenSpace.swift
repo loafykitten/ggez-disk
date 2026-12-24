@@ -43,7 +43,9 @@ struct HiddenSpaceView: View {
                     Button("Set Up Helper…") { model.system.helper.isSheetShown = true }
                 }
             }
-            Button("Look at Snapshots…") { model.destination = .tool(.drives) }.buttonStyle(.link)
+            if session.volume?.kind == .startup {
+                Button("Look at Snapshots…") { model.destination = .tool(.drives) }.buttonStyle(.link)
+            }
         }
         .frame(width: 340, alignment: .leading).padding(16)
     }

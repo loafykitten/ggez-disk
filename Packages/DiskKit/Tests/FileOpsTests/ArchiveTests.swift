@@ -80,6 +80,7 @@ struct ArchiveTests {
         #expect(report.added == 1)
         #expect(!report.isIntact)
         #expect(setup.checker.archives().first?.wasIntact == false)
+        #expect(setup.checker.archives().first?.added == 1)
     }
 
     /// An accent at the start of a name merges with the slash before it, as far as Swift is concerned.

@@ -482,11 +482,11 @@ nonisolated struct DemoSource: SystemSource {
         ]
     }
 
-    func backup() async -> BackupState {
+    func backup() async -> BackupState? {
         BackupState(destinations: ["Time Capsule Drive"], lastBackup: Self.ago(19), isDateKnown: true)
     }
 
-    func snapshots() async -> [LocalSnapshot] {
+    func snapshots() async -> [LocalSnapshot]? {
         [
             LocalSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID(), date: Self.ago(1)),
             LocalSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002") ?? UUID(), date: Self.ago(2)),
@@ -633,6 +633,20 @@ nonisolated struct DemoSource: SystemSource {
     func freeSpace(at second: Int) -> Int64 {
         let used = second < 30 ? Double(second) * 0.5 : max(6.2, 15 - Double(second - 30) * 0.6)
         return 120 * Self.giga - Int64(used * 1e9)
+    }
+
+    /// Without the helper nobody knows who wrote what.
+    var recordingShown: RecordingResult {
+        var result = Self.recording
+        guard !hasHelper else { return result }
+        result.writers = nil
+        for index in result.newFiles.indices {
+            result.newFiles[index].writer = nil
+        }
+        for index in result.changedFiles.indices {
+            result.changedFiles[index].writer = nil
+        }
+        return result
     }
 
     static var recording: RecordingResult {

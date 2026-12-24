@@ -16,6 +16,8 @@ final class AppsModel {
     private(set) var related: [String: [RelatedItem]] = [:]
     private(set) var intel: [IntelItem]?
     private(set) var isLoading = false
+    /// Goes up with every look, so an earlier one can't write into a later one.
+    private(set) var loads = 0
     var selection: String?
     var order = Order.size
     var filter = ""
@@ -28,11 +30,19 @@ final class AppsModel {
     }
 
     func load(again: Bool = false) async {
-        if again { (sizes, related, intel) = ([:], [:], nil) }
+        loads += 1
+        let number = loads
         isLoading = true
-        defer { isLoading = false }
+        defer { if number == loads { isLoading = false } }
         let found = await system.source.apps()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, number == loads else { return }
+        // An app that was updated is another app, as far as sizes and parts go.
+        let known = Set(apps ?? [])
+        for app in found where again || !known.contains(app) {
+            sizes[app.path] = nil
+            related[app.path] = nil
+            intel = nil
+        }
         apps = found
         if selection == nil || !found.contains(where: { $0.id == selection }) { selection = found.first?.id }
         // Big apps have hundreds of thousands of files. A few at a time keeps the Mac usable.
@@ -43,14 +53,14 @@ final class AppsModel {
                 if let app = waiting.next() { group.addTask { await (app.path, source.size(of: app.path)) } }
             }
             for await (path, size) in group {
-                if Task.isCancelled { return }
+                if Task.isCancelled || number != loads { return }
                 sizes[path] = size
                 if let app = waiting.next() { group.addTask { await (app.path, source.size(of: app.path)) } }
             }
         }
-        if intel == nil, !Task.isCancelled {
+        if intel == nil, !Task.isCancelled, number == loads {
             let items = await source.intelItems(in: found)
-            if !Task.isCancelled { intel = items }
+            if !Task.isCancelled, number == loads { intel = items }
         }
     }
 
@@ -130,9 +140,8 @@ struct AppsView: View {
             if state.shown.isEmpty {
                 EmptyResult(
                     title: "No apps", symbol: "square.grid.2x2",
-                    text: state
-                        .showsIntelOnly ?
-                        (state.intel == nil ? "Still looking inside your apps…" : "All your apps run natively.") : "Nothing matches."
+                    text: !state.filter.isEmpty ? "Nothing matches." : state.intel == nil
+                        ? "Still looking inside your apps…" : "All your apps run natively."
                 )
             } else {
                 List(state.shown, selection: $state.selection) { AppRow(app: $0, size: state.sizes[$0.path]).tag($0.id)
@@ -253,7 +262,7 @@ private struct AppDetail: View {
             }
             .padding(20)
         }
-        .task { await model.loadRelated(app) }
+        .task(id: related == nil) { await model.loadRelated(app) }
     }
 
     @ViewBuilder private var compatibility: some View {

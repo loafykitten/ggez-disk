@@ -47,25 +47,35 @@ final class PermissionsModel {
         self.system = system
     }
 
+    @ObservationIgnored private var latest = 0
+
+    /// Access can be given while an earlier look is still going on. The last one counts.
     func load() async {
-        guard !isLoading else { return }
+        latest += 1
+        let number = latest
         isLoading = true
-        defer { isLoading = false }
-        switch await system.source.permissions() {
+        defer { if number == latest { isLoading = false } }
+        let answer = await system.source.permissions()
+        guard number == latest else { return }
+        switch answer {
         case let .success(grants):
             problem = nil
             let isDemo = system.source is DemoSource
+            // An app with many permissions is looked up once.
+            var clients: [String: Client] = [:]
             entries = grants.map { grant in
-                Entry(
-                    client: Self.client(grant, isDemo: isDemo),
-                    grant: grant,
-                    service: Permissions.service(grant.service)
-                )
+                let client = clients[grant.client] ?? Self.client(grant, isDemo: isDemo)
+                clients[grant.client] = client
+                return Entry(client: client, grant: grant, service: Permissions.service(grant.service))
             }
         case let .failure(problem):
             self.problem = problem
             entries = nil
         }
+    }
+
+    static func farReaching(_ entries: [Entry]) -> Int {
+        Set(entries.filter { $0.service.isPowerful && $0.grant.answer != .denied }.map(\.service)).count
     }
 
     private static func client(_ grant: PermissionGrant, isDemo: Bool) -> Client {
@@ -115,10 +125,7 @@ final class PermissionsModel {
                 )
             }
             .sorted { left, right in
-                let counts = (
-                    left.entries.count { $0.service.isPowerful },
-                    right.entries.count { $0.service.isPowerful }
-                )
+                let counts = (Self.farReaching(left.entries), Self.farReaching(right.entries))
                 return counts.0 != counts.1 ? counts.0 > counts
                     .1 : (left.client?.name ?? "") < (right.client?.name ?? "")
             }
@@ -198,7 +205,7 @@ struct PermissionsView: View {
                         if let client = group.client {
                             ClientHeader(
                                 client: client,
-                                powerful: group.entries.count { $0.service.isPowerful && $0.grant.answer != .denied }
+                                powerful: PermissionsModel.farReaching(group.entries)
                             )
                         }
                         if let service = group
@@ -241,6 +248,8 @@ private struct PermissionRow: View {
             } else {
                 Image(systemName: entry.service.symbol).foregroundStyle(.secondary).frame(width: 22)
                 Text(entry.service.name)
+                if let target = entry.grant
+                    .target { Text(target).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
             Spacer(minLength: 8)
             if entry.grant.answer == .denied { Tag(text: "Denied", symbol: "nosign") }

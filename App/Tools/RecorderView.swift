@@ -28,7 +28,7 @@ final class RecorderModel {
 
     init(system: SystemModel) {
         self.system = system
-        if system.source is DemoSource { result = DemoSource.recording }
+        if let demo = system.source as? DemoSource { result = demo.recordingShown }
     }
 
     var isRecording: Bool {
@@ -90,9 +90,7 @@ final class RecorderModel {
         phase = .finishing
         ticker?.cancel()
         if system.source is DemoSource {
-            var demo = DemoSource.recording
-            if !isTracingWriters { demo.writers = nil }
-            result = demo
+            result = (system.source as? DemoSource)?.recordingShown
             phase = .idle
             return
         }

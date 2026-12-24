@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @testable import ProcessKit
 @testable import SystemActions
@@ -290,6 +291,24 @@ struct ActionTests {
         #expect(!SystemActions.canQuit(process("/opt/x", started: nil)))
         #expect(!SystemActions.canQuit(process("/opt/x", pid: getpid())))
         #expect(!SystemActions.canQuit(process("/opt/x", pid: 1)))
+    }
+
+    /// Nothing with these names is open, so there's no app to ask and single programs are meant.
+    @MainActor @Test func `says what quitting would really end`() {
+        let app = "/Applications/GGEZ No Such App.app/Contents/"
+        var parent = process(app + "MacOS/Main", pid: 70001), child = process(app + "Frameworks/Web", pid: 70002)
+        (parent.name, child.name, child.parent) = ("Main", "Web", 70001)
+        #expect(SystemActions.quitTarget(for: [child]) == .init(processes: [child], isApp: false, name: "Web"))
+        #expect(SystemActions.quitTarget(for: [child, parent])?.processes == [parent])
+        #expect(SystemActions.quitTarget(for: [process("/usr/libexec/secd")]) == nil)
+        #expect(SystemActions.quitTarget(for: []) == nil)
+        // Of an app that is open, a helper stands for the whole app.
+        if let finder = NSWorkspace.shared.runningApplications
+            .first(where: { $0.bundleIdentifier == "com.apple.finder" })
+        {
+            let helper = process((finder.bundleURL?.path ?? "") + "/Contents/Helpers/x")
+            #expect(SystemActions.quitTarget(for: [helper]) == nil)
+        }
     }
 
     @MainActor @Test func `ends exactly the process that was picked`() async throws {

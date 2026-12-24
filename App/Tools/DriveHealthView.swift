@@ -19,14 +19,19 @@ final class DriveHealthModel {
         self.system = system
     }
 
+    @ObservationIgnored private var latest = 0
+
+    /// A drive can be connected while an earlier look is still going on. The last one counts.
     func load() async {
-        guard !isLoading else { return }
+        latest += 1
+        let number = latest
         isLoading = true
-        defer { isLoading = false }
+        defer { if number == latest { isLoading = false } }
         async let drives = system.source.drives()
         async let backup = system.source.backup()
         async let snapshots = system.source.snapshots()
-        (self.drives, self.backup, self.snapshots) = await (drives, backup, snapshots)
+        let found = await (drives, backup, snapshots)
+        if number == latest { (self.drives, self.backup, self.snapshots) = found }
     }
 
     func delete(_ snapshot: LocalSnapshot) async {
@@ -66,14 +71,37 @@ struct DriveHealthView: View {
             if let drives = state.drives {
                 CardColumn {
                     ForEach(drives) { DriveCard(drive: $0) }
-                    if let backup = state.backup { BackupCard(backup: backup) }
-                    if let snapshots = state.snapshots { SnapshotCard(model: state, snapshots: snapshots) }
+                    if let backup = state.backup {
+                        BackupCard(backup: backup)
+                    } else {
+                        unknown("Time Machine", "macOS didn't say whether backups are set up.")
+                    }
+                    if let snapshots = state.snapshots {
+                        SnapshotCard(model: state, snapshots: snapshots, drive: startupDrive)
+                    } else {
+                        unknown("Local snapshots", "macOS didn't say whether there are any.")
+                    }
                 }
             } else {
                 Loading()
             }
         }
         .task(id: model.volumes.map(\.mountPath)) { await state.load() }
+    }
+
+    private var startupDrive: String {
+        model.volumes.first { $0.kind == .startup }?.name ?? "the startup drive"
+    }
+
+    private func unknown(_ title: String, _ text: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "questionmark.circle").font(.title2).foregroundStyle(.secondary).frame(width: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(text).font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .card()
     }
 }
 
@@ -233,11 +261,13 @@ private struct SnapshotCard: View {
     @Environment(AppModel.self) private var model
     let state: DriveHealthModel
     let snapshots: [LocalSnapshot]
+    let drive: String
     @State private var asking: LocalSnapshot?
 
-    init(model: DriveHealthModel, snapshots: [LocalSnapshot]) {
+    init(model: DriveHealthModel, snapshots: [LocalSnapshot], drive: String) {
         state = model
         self.snapshots = snapshots
+        self.drive = drive
     }
 
     var body: some View {
@@ -245,11 +275,11 @@ private struct SnapshotCard: View {
             HStack(alignment: .top, spacing: 14) {
                 Image(systemName: "camera.on.rectangle").font(.title2).foregroundStyle(.secondary).frame(width: 36)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Local snapshots").font(.headline)
+                    Text("Local snapshots of \(drive)").font(.headline)
                     Text(snapshots.isEmpty
-                        ? "There are none. Time Machine makes them on this drive between backups, and they can hold on to deleted files."
+                        ? "There are none. Time Machine makes them between backups, and they can hold on to deleted files."
                         :
-                        "Earlier states of this drive, kept by Time Machine. They hold on to files you deleted since. "
+                        "Earlier states of the startup drive, kept by Time Machine. They hold on to files you deleted since. "
                         + "macOS removes them by itself when space runs low.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -271,7 +301,7 @@ private struct SnapshotCard: View {
         }
         .card()
         .confirmationDialog(
-            "Delete the snapshot from \(asking?.date.formatted(date: .abbreviated, time: .shortened) ?? "")?",
+            "Delete the snapshot of \(drive) from \(asking?.date.formatted(date: .abbreviated, time: .shortened) ?? "")?",
             isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking
         ) { snapshot in
             Button("Delete Snapshot", role: .destructive) { Task { await state.delete(snapshot) } }

@@ -10,11 +10,11 @@ public enum LocalSnapshots {
         ["apfs", "deleteSnapshot", volume, "-uuid", id.uuidString]
     }
 
-    /// Only those made by Time Machine. The others belong to macOS and its updates.
-    public static func parse(_ data: Data) -> [(id: UUID, date: Date)] {
+    /// Nil if the text isn't such a list. Only those made by Time Machine. The others belong to macOS and its updates.
+    public static func parse(_ data: Data) -> [(id: UUID, date: Date)]? {
         guard let list = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
               let snapshots = list["Snapshots"] as? [[String: Any]]
-        else { return [] }
+        else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmmss"

@@ -127,3 +127,40 @@ Compared with the previous version on 120 random trees (2.1 million values: tota
 **Bug fixed along the way.** Swift reads "/" and a following accent as one character, so a name starting with a combining mark could slip past a protected folder (`/usr/◌́x`). Paths are now compared byte by byte.
 
 One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can briefly offer something that a drive was mounted into a moment ago (the operation refuses it), a removed item no longer knows its counted copy (never shown), equal sizes in the live preview are now ordered by name, and an app's changed icon shows after the next scan. The app's views were built and reviewed but not operated with Computer Use.
+
+## GGEZ System: ten tools and the helper
+
+### Visual review (Computer Use and Claude, made-up data)
+
+| Finding | Fix |
+|---|---|
+| Every tool page was pushed up out of the window | Header text no longer asks for its full height at zero width |
+| Names beside tags shrank to one letter per line, then to "…" | Texts get their room first |
+| Orange tag unreadable on a selected row | White on selected rows |
+| Divider in Apps jumped when something was selected | Fixed width |
+| Permissions controls cramped at 900 × 600 | Own row |
+| Chart values didn't follow the pointer | Explicit hover tracking, as in the sunburst. Not confirmed by the test: Computer Use can't move the pointer without clicking |
+
+### Astra, first round (`ee0b54c`), 16 + 25 findings
+
+| Area | Finding | Outcome |
+|---|---|---|
+| **Helper** | A quotation mark followed by an accent slipped through the escaping of the root install script | **Fixed.** The path travels encoded, the script is plain ASCII, escaping works on bytes |
+| | Deleting a snapshot by date deletes it on every drive | **Fixed.** By ID, on the startup drive only |
+| | An old, debuggable copy of the app has the same name and team | **Fixed.** The helper refuses programs with that right |
+| | Links on the way to a folder were followed as root | **Fixed** |
+| | A recording could start after the app was gone; too many folders were cut off silently; failed switches reported success | **Fixed** |
+| **Actions** | Another drive could be mounted in the same place before ejecting | **Fixed.** Checked by the connection's number, ejected by device |
+| | Demo mode could eject a real drive when combined with a test folder | **Fixed.** Demo mode allows nothing |
+| | "Quit" could end a helper process while naming the app | **Fixed.** The app is asked, or the program is named |
+| | Two startup files with one name | **Fixed.** Can't be switched |
+| | Quitting lost recordings and archive checks without a word | **Fixed.** Asks first, and waits |
+| | The old app was moved away before the new one was checked | **Fixed** |
+| **Archives** | Names starting with an accent collided, so a deleted file counted as intact | **Fixed.** Names are compared as bytes |
+| | A half-finished renewal kept old facts with new checksums | **Fixed.** New file, then switch over |
+| | Added files weren't mentioned; stopping erased earlier findings; network folders weren't found again | **Fixed** |
+| **Numbers** | Growth out of folders that were unreadable once; renamed files counted as new; bursts after a missed sample | **Fixed** |
+| **Honesty** | "Nothing" shown when nothing could be looked at (helper, Time Machine, snapshots) | **Fixed.** Says what it couldn't see |
+| **App** | Input ignored while loading, results out of order, endless spinner in Apps, repeated IDs in Permissions | **Fixed** |
+| | "Far-reaching" counts denied permissions | **Rejected** for the badge, which leaves them out. The sorting did count them, which is fixed |
+| | Icons are looked up on the main thread | **Left for the performance sweep** |

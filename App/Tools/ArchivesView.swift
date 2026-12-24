@@ -8,6 +8,7 @@ final class ArchivesModel {
     enum Work: Equatable {
         case remembering(String)
         case checking(UUID)
+        case forgetting
     }
 
     private(set) var archives: [Archive]?
@@ -56,10 +57,8 @@ final class ArchivesModel {
 
     func remember(_ path: String, replacing old: Archive? = nil) async {
         await perform(.remembering((path as NSString).lastPathComponent)) { checker throws(OperationError) in
-            _ = try checker.remember(path, replacing: old)
-            return nil
+            try (checker.remember(path, replacing: old).id, nil)
         }
-        if let old, problem == nil { reports[old.id] = nil }
     }
 
     func check(_ archive: Archive, at path: String) async {
@@ -70,7 +69,7 @@ final class ArchivesModel {
     }
 
     private func perform(
-        _ work: Work, _ body: @escaping @Sendable (ArchiveChecker) throws(OperationError) -> (UUID, ArchiveReport)?
+        _ work: Work, _ body: @escaping @Sendable (ArchiveChecker) throws(OperationError) -> (UUID, ArchiveReport?)
     ) async {
         guard self.work == nil, !isDemo else { return }
         let checker = Self.makeChecker()
@@ -85,14 +84,15 @@ final class ArchivesModel {
             }
         }
         // Reading for hours must not hold one of the few threads everything else needs.
-        let result = await FileOperations.onWorkerThread { () -> Result<(UUID, ArchiveReport)?, OperationError> in
+        let result = await FileOperations.onWorkerThread { () -> Result<(UUID, ArchiveReport?), OperationError> in
             do throws(OperationError) { return try .success(body(checker)) } catch { return .failure(error) }
         }
         ticker?.cancel()
         self.checker = nil
         self.work = nil
         switch result {
-        case let .success(made): if let (id, report) = made { reports[id] = report.wasCancelled ? nil : report }
+        // Something that was stopped says nothing, so what was known before stays.
+        case let .success((id, report)): if report?.wasCancelled != true { reports[id] = report }
         case .failure(.cancelled): break
         case let .failure(error): problem = error.message
         }
@@ -105,7 +105,9 @@ final class ArchivesModel {
 
     func forget(_ archive: Archive) async {
         guard work == nil, !isDemo else { return }
+        work = .forgetting
         await inBackground { _ in Self.makeChecker().forget(archive) }
+        work = nil
         reports[archive.id] = nil
         await load(volumes: volumes)
     }
@@ -217,7 +219,12 @@ private struct ArchiveCard: View {
             if state.work == .checking(archive.id) {
                 WorkStrip(model: state, title: "Checking").padding(.horizontal, -20)
             } else {
-                if let report, !report.isIntact { ReportView(report: report) }
+                if let report, !report.isIntact {
+                    ReportView(report: report)
+                } else if let added = archive.added, added > 0 {
+                    Text("\(added.counted("new file")) since it was remembered. They have no checksums yet.")
+                        .font(.callout).foregroundStyle(.secondary).padding(.leading, 50)
+                }
                 HStack {
                     if place == nil { Label(
                         "Connect its drive to check it",

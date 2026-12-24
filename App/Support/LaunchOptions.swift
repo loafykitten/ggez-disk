@@ -68,7 +68,7 @@ nonisolated struct LaunchOptions {
             index += 1
         }
         // Made-up data must never lead to real changes.
-        if isDemo, confinement == nil { confinement = [""] }
+        if isDemo { confinement = [""] }
         #if DEBUG
             // A development build opened any other way, such as by double-clicking, can't change files.
             if confinement == nil { confinement = [""] }
@@ -91,6 +91,13 @@ nonisolated struct LaunchOptions {
     var storage: URL {
         guard isTestMode else { return URL.applicationSupportDirectory.appending(path: "GGEZ Disk") }
         return FileManager.default.temporaryDirectory.appending(path: "ggez-storage-\(getpid())")
+    }
+
+    /// Tests don't mix their unfinished operations with the user's.
+    var journal: Journal {
+        guard isTestMode else { return Journal() }
+        return Journal(folder: historyPath.map { URL(filePath: $0 + "-unfinished") } ?? storage
+            .appending(path: "Unfinished"))
     }
 
     var isTestMode: Bool {

@@ -251,42 +251,47 @@ struct PathMenu: View {
     }
 }
 
-/// Asks before a program is told to quit.
+/// Asks before a program is told to quit, and says exactly which one.
 struct QuitButton: View {
     @Environment(AppModel.self) private var model
     let processes: [RunningProcess]
-    let name: String
     let onDone: (String?) -> Void
-    @State private var isAsking = false
+    @State private var target: SystemActions.QuitTarget?
 
     var body: some View {
-        let able = processes.filter(SystemActions.canQuit)
-        if !able.isEmpty {
-            Button("Quit…") { isAsking = true }
-                .confirmationDialog("Ask “\(name)” to quit?", isPresented: $isAsking) {
-                    Button("Quit") {
-                        do throws(ActionError) {
-                            for process in leaders(able) {
-                                try model.system.actions.quit(process)
-                            }
-                            onDone(nil)
-                        } catch {
-                            onDone(error.message)
-                        }
-                    }
-                } message: {
-                    Text(
-                        "Apps can still ask you to save. Command-line programs stop at once, and may lose what they were doing."
-                    )
-                }
+        if processes.contains(where: SystemActions.canQuit) {
+            Button("Quit…") {
+                // Looked up now, so the question is about what's running now.
+                target = SystemActions.quitTarget(for: processes)
+                if target == nil { onDone("There's nothing here that can be asked to quit.") }
+            }
+            .confirmationDialog(
+                title, isPresented: Binding(get: { target != nil }, set: { if !$0 { target = nil } }),
+                presenting: target
+            ) { target in
+                Button(target.isApp ? "Quit" : "Stop") { quit(target) }
+            } message: { target in
+                Text(target.isApp
+                    ? "The app can still ask you to save."
+                    : "It stops at once, and may lose what it was doing.")
+            }
         }
     }
 
-    /// An app ends its own helpers. Ending those first would look like a crash to it.
-    private func leaders(_ processes: [RunningProcess]) -> [RunningProcess] {
-        let ids = Set(processes.map(\.pid))
-        let first = processes.filter { !ids.contains($0.parent) }
-        return first.isEmpty ? processes : first
+    private var title: String {
+        guard let target else { return "" }
+        return target.isApp ? "Ask “\(target.name)” to quit?" : "Stop “\(target.name)”?"
+    }
+
+    private func quit(_ target: SystemActions.QuitTarget) {
+        do throws(ActionError) {
+            for process in target.processes {
+                try model.system.actions.quit(process)
+            }
+            onDone(nil)
+        } catch {
+            onDone(error.message)
+        }
     }
 }
 

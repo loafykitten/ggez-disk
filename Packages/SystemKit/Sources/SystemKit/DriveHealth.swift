@@ -224,8 +224,12 @@ public enum DriveHealth {
 
     // MARK: Backups
 
-    public static func backup() async -> BackupState {
-        let info = await list(Command.run("/usr/bin/tmutil", ["destinationinfo", "-X"]).data)
+    /// Nil if Time Machine couldn't be asked.
+    public static func backup() async -> BackupState? {
+        let output = await Command.run("/usr/bin/tmutil", ["destinationinfo", "-X"])
+        guard output.isSuccess,
+              let info = (try? PropertyListSerialization.propertyList(from: output.data, format: nil)) as? [String: Any]
+        else { return nil }
         let names = (info["Destinations"] as? [[String: Any]])?.compactMap { $0["Name"] as? String } ?? []
         let settings = FileManager.default.contents(atPath: "/Library/Preferences/com.apple.TimeMachine.plist")
         return BackupState(
@@ -238,8 +242,10 @@ public enum DriveHealth {
             .flatMap { $0["SnapshotDates"] as? [Date] ?? [] }.max()
     }
 
-    public static func snapshots() async -> [LocalSnapshot] {
+    /// Those of the startup drive. Nil if macOS couldn't say.
+    public static func snapshots() async -> [LocalSnapshot]? {
         let output = await Command.run("/usr/sbin/diskutil", LocalSnapshots.listArguments, timeout: 40)
-        return LocalSnapshots.parse(output.data).map { LocalSnapshot(id: $0.id, date: $0.date) }
+        guard output.isSuccess else { return nil }
+        return LocalSnapshots.parse(output.data)?.map { LocalSnapshot(id: $0.id, date: $0.date) }
     }
 }

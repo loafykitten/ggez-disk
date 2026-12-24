@@ -15,13 +15,16 @@ public struct PermissionGrant: Sendable, Hashable, Identifiable {
     public var changed: Date?
     /// Recorded for the whole Mac rather than for this user.
     public var isSystemWide: Bool
+    /// For controlling other apps: which one.
+    public var target: String?
 
     public var id: String {
-        "\(isSystemWide):\(service):\(client)"
+        "\(isSystemWide):\(service):\(client):\(target ?? "")"
     }
 
     public init(
-        service: String, client: String, isPath: Bool, answer: Answer, changed: Date?, isSystemWide: Bool
+        service: String, client: String, isPath: Bool, answer: Answer, changed: Date?, isSystemWide: Bool,
+        target: String? = nil
     ) {
         self.service = service
         self.client = client
@@ -29,6 +32,7 @@ public struct PermissionGrant: Sendable, Hashable, Identifiable {
         self.answer = answer
         self.changed = changed
         self.isSystemWide = isSystemWide
+        self.target = target
     }
 }
 
@@ -63,7 +67,7 @@ public enum Permissions {
         var statement: OpaquePointer?
         defer { sqlite3_finalize(statement) }
         // Fails if any of these columns is gone.
-        let query = "SELECT service, client, client_type, auth_value, last_modified FROM access"
+        let query = "SELECT service, client, client_type, auth_value, last_modified, indirect_object_identifier FROM access"
         guard sqlite3_prepare_v2(database, query, -1, &statement, nil) == SQLITE_OK else { throw .unknownFormat }
         var grants: [PermissionGrant] = []
         while true {
@@ -87,7 +91,10 @@ public enum Permissions {
                 service: String(cString: service), client: String(cString: client),
                 isPath: sqlite3_column_int(statement, 2) == 1, answer: answer,
                 changed: changed > 0 ? Date(timeIntervalSince1970: TimeInterval(changed)) : nil,
-                isSystemWide: isSystemWide
+                isSystemWide: isSystemWide,
+                // "UNUSED" for everything that isn't about another app.
+                target: sqlite3_column_text(statement, 5).map { String(cString: $0) }
+                    .flatMap { $0 == "UNUSED" ? nil : $0 }
             ))
         }
     }

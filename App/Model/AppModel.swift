@@ -45,8 +45,10 @@ final class AppModel {
                 destination = .tool(tool)
                 if tool == .recorder, let seconds = LaunchOptions.current.recordingSeconds {
                     await system.recorder.start()
+                    let mine = system.recorder.started
                     try? await Task.sleep(for: .seconds(seconds))
-                    await system.recorder.stop()
+                    // Someone may have stopped it and started another one meanwhile.
+                    if system.recorder.started == mine { await system.recorder.stop() }
                 }
             } else if let path = LaunchOptions.current.scanPath {
                 let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)

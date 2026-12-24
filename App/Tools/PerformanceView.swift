@@ -46,9 +46,11 @@ final class PerformanceModel {
     func watch() async {
         // What happened while nobody was looking isn't "now".
         meter = LoadMeter()
-        history = []
+        (history, load, apps, power, all) = ([], nil, nil, nil, [])
         _ = meter.system()
-        _ = await meter.apps(system.source.usage())
+        let first = await system.source.usage()
+        guard !Task.isCancelled else { return }
+        _ = meter.apps(first)
         try? await Task.sleep(for: .milliseconds(700))
         while !Task.isCancelled {
             async let power = system.source.power()

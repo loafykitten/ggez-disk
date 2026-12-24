@@ -72,6 +72,11 @@ final class HelperModel {
     private(set) var isWorking = false
 
     @ObservationIgnored let link = HelperLink()
+    /// Doesn't change while the app runs.
+    private static let requirement = CodeIdentity.team().flatMap {
+        CodeIdentity.requirement(identifier: Helper.label, team: $0)
+    }
+
     @ObservationIgnored private let mode: SystemActions.Mode
     @ObservationIgnored private let demo: Bool?
     @ObservationIgnored private var refreshing: Task<Void, Never>?
@@ -105,9 +110,7 @@ final class HelperModel {
 
     private func check() async {
         guard demo == nil else { return }
-        guard mode == .live, let team = CodeIdentity.team(),
-              let requirement = CodeIdentity.requirement(identifier: Helper.label, team: team)
-        else {
+        guard mode == .live, let requirement = Self.requirement else {
             state = .unavailable("Only the installed app, signed with your developer certificate, can use the helper.")
             return
         }

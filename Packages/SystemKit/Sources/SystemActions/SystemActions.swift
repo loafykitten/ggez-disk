@@ -61,6 +61,34 @@ public struct SystemActions: Sendable {
             .contains((process.path as NSString).lastPathComponent) ? SIGHUP : SIGTERM
     }
 
+    /// What asking for "Quit" would really end.
+    public struct QuitTarget: Sendable, Equatable {
+        public var processes: [RunningProcess]
+        /// The app as a whole, rather than single programs.
+        public var isApp: Bool
+        public var name: String
+    }
+
+    /// A helper of an app often holds the file or port. Ending just that could lose work or look like a
+    /// crash, so it's the app that gets asked, if it's open.
+    @MainActor
+    public static func quitTarget(for processes: [RunningProcess]) -> QuitTarget? {
+        if let path = processes.first?.appPath, processes.allSatisfy({ $0.appPath == path }),
+           let app = NSWorkspace.shared.runningApplications
+           .first(where: { $0.bundleURL?.path == path && $0.activationPolicy != .prohibited }),
+           let main = ProcessList.process(app.processIdentifier)
+        {
+            return canQuit(main) ? QuitTarget(processes: [main], isApp: true, name: main.displayName) : nil
+        }
+        // Whoever started the others ends them too.
+        let able = processes.filter(canQuit), ids = Set(able.map(\.pid))
+        let leaders = able.filter { !ids.contains($0.parent) }
+        let chosen = leaders.isEmpty ? able : leaders
+        guard !chosen.isEmpty else { return nil }
+        let names = Array(Set(chosen.map(\.name))).sorted()
+        return QuitTarget(processes: chosen, isApp: false, name: names.formatted(.list(type: .and)))
+    }
+
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.
     @MainActor
     public func quit(_ process: RunningProcess) throws(ActionError) {
@@ -72,7 +100,7 @@ public struct SystemActions: Sendable {
         else {
             throw ActionError("“\(process.displayName)” already quit.")
         }
-        if let app = NSRunningApplication(processIdentifier: process.pid), app.activationPolicy == .regular {
+        if let app = NSRunningApplication(processIdentifier: process.pid), app.activationPolicy != .prohibited {
             guard app.terminate()
             else { throw ActionError("“\(process.displayName)” didn't accept being asked to quit.") }
             return

@@ -32,16 +32,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let basket, basket.isBusy else { return .terminateNow }
+        let isMoving = basket?.isBusy == true, isReading = system?.archives.work != nil
+        let isRecording = system?.recorder.isRecording == true
+        guard isMoving || isReading || isRecording else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "GGEZ System is still working"
-        alert.informativeText = "It can stop safely and quit. Finished items stay finished, and anything half-done is undone."
-        alert.addButton(withTitle: "Keep Working")
+        alert.messageText = isMoving || isReading ? "GGEZ System is still working" : "A recording is still running"
+        var texts: [String] = []
+        if isMoving {
+            texts.append("It can stop safely and quit. Finished items stay finished, and anything half-done is undone.")
+        }
+        if isReading {
+            texts.append("The archive isn't read to the end. What was remembered or found earlier stays as it is.")
+        }
+        if isRecording { texts.append("What was recorded so far is lost.") }
+        alert.informativeText = texts.joined(separator: "\n\n")
+        alert.addButton(withTitle: isMoving || isReading ? "Keep Working" : "Keep Recording")
         alert.addButton(withTitle: "Stop and Quit")
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        basket.cancel()
+        basket?.cancel()
+        system?.archives.cancel()
         Task {
-            while basket.isBusy {
+            while basket?.isBusy == true || system?.archives.work != nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             sender.reply(toApplicationShouldTerminate: true)
