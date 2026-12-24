@@ -82,6 +82,38 @@ struct ArchiveTests {
         #expect(setup.checker.archives().first?.wasIntact == false)
     }
 
+    /// An accent at the start of a name merges with the slash before it, as far as Swift is concerned.
+    @Test func namesThatStartWithAnAccentAreTheirOwn() throws {
+        let setup = try Setup()
+        try setup.write("x", "abc")
+        try setup.write("\u{301}x", "def")
+        let archive = try setup.checker.remember(setup.data)
+        #expect(archive.fileCount == 5)
+        let names = try #require(setup.checker.records(of: archive)).map { Array($0.path.utf8) }
+        #expect(names.contains(Array("\u{301}x".utf8)))
+        try FileManager.default.removeItem(atPath: setup.data + "/\u{301}x")
+        let report = try setup.checker.check(archive, at: setup.data)
+        #expect(report.intact == 4)
+        #expect(report.problems.map(\.kind) == [.missing])
+    }
+
+    @Test func aHalfFinishedRenewalKeepsTheOldChecksums() throws {
+        let setup = try Setup()
+        let archive = try setup.checker.remember(setup.data)
+        try setup.write("a.txt", "0ne")
+        // The new list is written, but the header can't be.
+        let header = setup.base.path + "/saved/\(archive.id.uuidString).json"
+        #expect(chflags(header, UInt32(UF_IMMUTABLE)) == 0)
+        #expect(throws: OperationError.self) { try setup.checker.remember(setup.data, replacing: archive) }
+        #expect(chflags(header, 0) == 0)
+        let saved = try #require(setup.checker.archives().first)
+        #expect(try setup.checker.check(saved, at: setup.data).problems.map(\.path) == ["a.txt"])
+        // And a finished one leaves nothing behind.
+        let renewed = try setup.checker.remember(setup.data, replacing: saved)
+        #expect(try setup.checker.check(renewed, at: setup.data).isIntact)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: setup.base.path + "/saved").count == 2)
+    }
+
     @Test func unreadableIsNotMissing() throws {
         let setup = try Setup()
         let archive = try setup.checker.remember(setup.data)

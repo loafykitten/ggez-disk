@@ -303,12 +303,21 @@ struct DriveHealthTests {
     }
 
     @Test func `reads snapshots and backups`() {
-        let snapshots = DriveHealth.snapshots("""
-        Snapshots for disk /:
-        com.apple.TimeMachine.2026-12-24-130703.local
-        com.apple.os.update-ABC
-        """)
-        #expect(snapshots.map(\.id) == ["2026-12-24-130703"])
+        let id = UUID()
+        let snapshots = LocalSnapshots.parse(plist(["Snapshots": [
+            ["SnapshotName": "com.apple.TimeMachine.2026-12-24-130703.local", "SnapshotUUID": id.uuidString],
+            ["SnapshotName": "com.apple.os.update-ABC", "SnapshotUUID": UUID().uuidString],
+            ["SnapshotName": "com.apple.TimeMachine.2026-12-24-130703.local"],
+        ]]))
+        #expect(snapshots.map(\.id) == [id])
+        #expect(LocalSnapshots.parse(Data("no".utf8)).isEmpty)
+        #expect(LocalSnapshots.deleteArguments(id) == [
+            "apfs",
+            "deleteSnapshot",
+            "/System/Volumes/Data",
+            "-uuid",
+            id.uuidString,
+        ])
         let dates = [Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 5)]
         #expect(DriveHealth.lastBackup(["Destinations": [["SnapshotDates": dates]]]) == dates[1])
         #expect(DriveHealth.lastBackup([:]) == nil)

@@ -115,6 +115,37 @@ struct LoadMeterTests {
         #expect(apps.count == 3)
     }
 
+    @Test func `out of sight for a moment isn't a burst of work`() throws {
+        func inspection(_ pids: [Int32], cpu: UInt64) -> Inspection<ProcessUsage> {
+            Inspection(
+                items: pids.map { ProcessUsage(pid: $0, cpu: cpu, memory: 1, bytesWritten: 0, energy: 0) },
+                processes: pids.map {
+                    RunningProcess(
+                        pid: $0,
+                        parent: 1,
+                        user: 501,
+                        name: "p\($0)",
+                        path: "/bin/p\($0)",
+                        started: $0 == 9 ? 5_500_000 : 1
+                    )
+                }, hiddenProcesses: 0
+            )
+        }
+        var meter = LoadMeter()
+        let start = ContinuousClock.now
+        _ = meter.apps(inspection([1, 2], cpu: 3_600_000_000_000), at: start, clock: 1_000_000)
+        _ = meter.apps(inspection([1], cpu: 3_600_000_000_000), at: start + .seconds(2), clock: 5_000_000)
+        let result = meter.apps(
+            inspection([1, 2, 9], cpu: 3_600_000_000_000),
+            at: start + .seconds(4),
+            clock: 7_000_000
+        )
+        let apps = try #require(result)
+        #expect(apps.first { $0.name == "p2" }?.cpu == 0)
+        // This one really is new.
+        #expect(apps.first { $0.name == "p9" }?.cpu == 1800)
+    }
+
     @Test func `measures this Mac`() async throws {
         var meter = LoadMeter()
         _ = meter.system()
@@ -189,6 +220,30 @@ struct RecorderTests {
         #expect(places.reduce(0) { $0 + $1.size } == 8040)
         #expect(places.reduce(0) { $0 + $1.files } == 91)
         #expect(result([]).places().isEmpty)
+    }
+
+    @Test func `renaming isn't new, unpacking is`() async throws {
+        let folder = try TemporaryFolder()
+        try folder.write("before", Data(repeating: 1, count: 1 << 20))
+        try folder.write("pack/old.bin", Data(repeating: 2, count: 200_000))
+        #expect(Command.runBlocking("/usr/bin/touch", ["-t", "202001010000", folder.path + "/pack/old.bin"]).isSuccess)
+        #expect(Command.runBlocking("/usr/bin/tar", ["-cf", folder.path + "/a.tar", "-C", folder.path, "pack"])
+            .isSuccess)
+        try await Task.sleep(for: .milliseconds(1800))
+        let recorder = try #require(FileRecorder(root: folder.path))
+        try await Task.sleep(for: .milliseconds(300))
+        try FileManager.default.moveItem(atPath: folder.path + "/before", toPath: folder.path + "/after")
+        try FileManager.default.createDirectory(atPath: folder.path + "/out", withIntermediateDirectories: false)
+        #expect(Command.runBlocking("/usr/bin/tar", ["-xf", folder.path + "/a.tar", "-C", folder.path + "/out"])
+            .isSuccess)
+        try FileManager.default.moveItem(
+            atPath: folder.path + "/out/pack/old.bin",
+            toPath: folder.path + "/out/final.bin"
+        )
+        try await Task.sleep(for: .milliseconds(1200))
+        let result = await Task.detached { recorder.finish(freeSpace: []) }.value
+        #expect(result.newFiles.map { ($0.path as NSString).lastPathComponent } == ["final.bin"])
+        #expect(result.changedFiles.map { ($0.path as NSString).lastPathComponent } == ["after"])
     }
 
     @Test func `notices new, changed and removed files`() async throws {
@@ -285,12 +340,18 @@ struct ActionTests {
         let found = OpenFiles.on(mount)
         #expect(found.items.contains { $0.pid == child.processIdentifier && $0.use == .workingFolder })
         let actions = SystemActions(mode: .test(drives: [mount]))
+        var info = statfs()
+        #expect(statfs(mount, &info) == 0)
+        let identity = SystemActions.DriveIdentity(first: info.f_fsid.val.0, second: info.f_fsid.val.1)
+        await #expect(throws: ActionError("This drive was disconnected or replaced.")) {
+            try await actions.eject(mount, expected: .init(first: 0, second: 0))
+        }
         await #expect(throws: ActionError("macOS says “sleep” is still using it.", blocker: child.processIdentifier)) {
-            try await actions.eject(mount)
+            try await actions.eject(mount, expected: identity)
         }
         child.terminate()
         child.waitUntilExit()
-        try await actions.eject(mount)
+        try await actions.eject(mount, expected: identity)
         #expect(!FileManager.default.fileExists(atPath: mount))
     }
 
@@ -298,24 +359,39 @@ struct ActionTests {
         let test = SystemActions(mode: .test(drives: ["/Volumes/GGEZTest"]))
         let item = StartupItem(label: "com.example", scope: .user, file: "/x.plist", program: "/x", start: .atLogin)
         await #expect(throws: ActionError.self) { try await test.setStartupItem(item, isOn: false, helper: nil) }
-        await #expect(throws: ActionError.self) { try await test.eject("/Volumes/Storage") }
-        await #expect(throws: ActionError.self) { try await SystemActions(mode: .live).eject("/") }
+        await #expect(throws: ActionError.self) { try await test.eject(
+            "/Volumes/Storage",
+            expected: .init(first: 0, second: 0)
+        ) }
+        await #expect(throws: ActionError.self) { try await SystemActions(mode: .live).eject(
+            "/",
+            expected: .init(first: 0, second: 0)
+        ) }
         await #expect(throws: ActionError.self) {
-            try await test.deleteSnapshot(LocalSnapshot(id: "2026-12-24-130703", date: .now), helper: nil)
+            try await test.deleteSnapshot(LocalSnapshot(id: UUID(), date: .now), helper: nil)
         }
     }
 
-    @Test func `the install script survives odd names`() {
-        let script = HelperInstaller.installScript(
-            source: "/Users/o'neil/a \"b\" $(touch x)/h",
-            requirement: "anchor apple and identifier \"a\""
-        )
-        #expect(script.contains("cp '/Users/o'\\''neil/a \"b\" $(touch x)/h' \"$work/helper\""))
-        #expect(HelperInstaller.literal("a\\b\"c") == "\"a\\\\b\\\"c\"")
-        // Understood by the shell, and still in one piece after going through AppleScript.
+    /// Names with every trick, among them accents that merge with the quotation mark before them.
+    @Test(arguments: [
+        "/Users/o'neil/a \"b\" $(touch x)/h",
+        "/a'\u{301};touch x;'/h",
+        "/a\"\u{301} & x/h",
+        "/a\\\u{301}\n`x`/h",
+        "/ü/日本"
+    ])
+    func `the install script survives odd names`(_ source: String) throws {
+        let script = HelperInstaller.installScript(source: source, requirement: "anchor apple and identifier \"a\"")
+        #expect(HelperInstaller.isPlain(script))
         #expect(Command.runBlocking("/bin/sh", ["-n", "-c", script]).isSuccess)
-        let output = Command.runBlocking("/usr/bin/osascript", ["-e", "return \(HelperInstaller.literal(script))"])
-        #expect(output.text == script + "\n")
+        // Still in one piece after going through AppleScript.
+        let copy = Command.runBlocking("/usr/bin/osascript", ["-e", "return \(HelperInstaller.literal(script))"])
+        #expect(copy.text == script + "\n")
+        // And the shell ends up with exactly the name it started from.
+        let line = try #require(script.split(separator: "\n").first { $0.hasPrefix("source=") })
+        let result = Command.runBlocking("/bin/sh", ["-c", line + "; printf %s \"$source\""])
+        #expect(Array(result.text.utf8) == Array(source.utf8))
         #expect(Command.runBlocking("/bin/sh", ["-n", "-c", HelperInstaller.removeScript]).isSuccess)
+        #expect(HelperInstaller.literal("a\\b\"c") == "\"a\\\\b\\\"c\"")
     }
 }

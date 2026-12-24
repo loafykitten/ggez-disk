@@ -45,6 +45,7 @@ public struct GrowthHistory: Sendable, Equatable {
         for (index, entry) in summaries.enumerated() {
             overlay.add(entry.summary, scan: index)
         }
+        overlay.leaveOutUnreadable()
         let dates = summaries.map(\.date)
         // What the things inside a folder already explain, so it isn't told again for every folder above.
         var explained = [Int64](repeating: 0, count: overlay.names.count)
@@ -109,6 +110,33 @@ private struct Overlay {
             let isUnreadable = summary.unreadable.contains(Int32(index))
             shown[place * scans + scan] = isUnreadable ? Self.unreadable : summary.sizes[index]
             full[place * scans + scan] = isUnreadable ? Self.unreadable : summary.fullSizes[index]
+        }
+    }
+
+    /// A folder that one scan could read and another couldn't would look like it emptied and filled up.
+    /// So for everything above it, it doesn't count in any scan.
+    mutating func leaveOutUnreadable() {
+        var isInside = [Bool](repeating: false, count: names.count)
+        for place in names.indices {
+            let parent = parents[place], row = place * scans
+            if parent >= 0, isInside[parent] {
+                isInside[place] = true
+                continue
+            }
+            guard (0 ..< scans).contains(where: { shown[row + $0] == Self.unreadable }) else { continue }
+            isInside[place] = true
+            for scan in 0 ..< scans {
+                let size = max(0, shown[row + scan]), whole = max(0, full[row + scan])
+                var above = parent
+                while above >= 0 {
+                    let index = above * scans + scan
+                    if shown[index] != Self.unreadable {
+                        shown[index] = max(0, shown[index] - size)
+                        full[index] = max(0, full[index] - whole)
+                    }
+                    above = parents[above]
+                }
+            }
         }
     }
 

@@ -10,7 +10,7 @@ final class DriveHealthModel {
     private(set) var backup: BackupState?
     private(set) var snapshots: [LocalSnapshot]?
     private(set) var isLoading = false
-    private(set) var deleting: String?
+    private(set) var deleting: UUID?
     var message: String?
 
     @ObservationIgnored private unowned let system: SystemModel

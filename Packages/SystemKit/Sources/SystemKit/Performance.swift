@@ -62,12 +62,18 @@ public struct LoadMeter: Sendable {
 
     private var before: [Key: ProcessUsage] = [:]
     private var measured: ContinuousClock.Instant?
+    /// The same moment as microseconds since 1970, which is how start times are given.
+    private var lastWallClock: UInt64?
     private var ticks: (busy: UInt64, all: UInt64)?
 
     public init() {}
 
     /// Nil the first time, when there's nothing to compare with.
-    public mutating func apps(_ usage: Inspection<ProcessUsage>, at now: ContinuousClock.Instant = .now) -> [AppLoad]? {
+    public mutating func apps(
+        _ usage: Inspection<ProcessUsage>,
+        at now: ContinuousClock.Instant = .now,
+        clock: UInt64 = UInt64(Date.now.timeIntervalSince1970 * 1_000_000)
+    ) -> [AppLoad]? {
         var current: [Key: ProcessUsage] = [:]
         current.reserveCapacity(usage.items.count)
         let processes = Dictionary(usage.processes.map { ($0.pid, $0) }) { first, _ in first }
@@ -80,10 +86,12 @@ public struct LoadMeter: Sendable {
             guard let process = processes[item.pid] else { continue }
             let key = Key(pid: item.pid, started: process.started)
             current[key] = item
-            // A process that wasn't there before did all of its work since.
+            // One that started since did all of its work since. One that was only out of sight for a
+            // moment didn't, and what it did before must not look like it happened just now.
             let old = before[key]
+            let isNew = process.started.map { started in lastWallClock.map { started >= $0 } ?? false } ?? false
             func rate(_ value: KeyPath<ProcessUsage, UInt64>) -> Double {
-                guard let seconds else { return 0 }
+                guard let seconds, old != nil || isNew else { return 0 }
                 let earlier = old?[keyPath: value] ?? 0
                 return item[keyPath: value] > earlier ? Double(item[keyPath: value] - earlier) / seconds : 0
             }
@@ -102,6 +110,7 @@ public struct LoadMeter: Sendable {
         defer {
             before = current
             measured = now
+            lastWallClock = clock
         }
         return measured == nil ? nil : Array(apps.values)
     }

@@ -27,9 +27,12 @@ public enum CodeIdentity {
         team.utf8.count == 10 && team.utf8.allSatisfy { (48 ... 57).contains($0) || (65 ... 90).contains($0) }
     }
 
-    /// Signed by Apple's chain, by this team, under exactly this name.
+    /// Signed by Apple's chain, by this team, under exactly this name, and not open to debuggers. The
+    /// app's first version was, and still has the same name and team: another program could attach to
+    /// an old copy and speak in its name.
     public static func requirement(identifier: String, team: String) -> String? {
         guard isValid(team: team) else { return nil }
         return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+            + " and !(entitlement[\"com.apple.security.get-task-allow\"] exists)"
     }
 }

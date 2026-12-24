@@ -11,11 +11,14 @@ final class ArchivesModel {
     }
 
     private(set) var archives: [Archive]?
+    /// Where the folders are now, for those whose drive is connected.
+    private(set) var places: [UUID: String] = [:]
     private(set) var work: Work?
     private(set) var progress = ArchiveChecker.Progress()
     private(set) var reports: [UUID: ArchiveReport] = [:]
     var problem: String?
 
+    @ObservationIgnored private var volumes: [Volume] = []
     @ObservationIgnored private var checker: ArchiveChecker?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private let isDemo = LaunchOptions.current.isDemo
@@ -24,12 +27,19 @@ final class ArchivesModel {
         ArchiveChecker(folder: LaunchOptions.current.storage.appending(path: "Archives"))
     }
 
-    func load() async {
+    func load(volumes: [Volume]) async {
+        self.volumes = volumes
         if isDemo {
             if archives == nil { (archives, reports) = DemoSource.archives }
+            places = Dictionary((archives ?? []).map { ($0.id, $0.path) }) { first, _ in first }
             return
         }
-        archives = await inBackground { _ in Self.makeChecker().archives() }
+        (archives, places) = await inBackground { _ in
+            let archives = Self.makeChecker().archives()
+            let places = archives
+                .compactMap { archive in archive.currentPath(volumes: volumes).map { (archive.id, $0) } }
+            return (archives, Dictionary(places) { first, _ in first })
+        }
     }
 
     func chooseFolder() {
@@ -86,7 +96,7 @@ final class ArchivesModel {
         case .failure(.cancelled): break
         case let .failure(error): problem = error.message
         }
-        await load()
+        await load(volumes: volumes)
     }
 
     func cancel() {
@@ -97,7 +107,7 @@ final class ArchivesModel {
         guard work == nil, !isDemo else { return }
         await inBackground { _ in Self.makeChecker().forget(archive) }
         reports[archive.id] = nil
-        await load()
+        await load(volumes: volumes)
     }
 }
 
@@ -141,7 +151,7 @@ struct ArchivesView: View {
                 Loading()
             }
         }
-        .task { await state.load() }
+        .task(id: model.volumes) { await state.load(volumes: model.volumes) }
     }
 }
 
@@ -187,7 +197,7 @@ private struct ArchiveCard: View {
     }
 
     var body: some View {
-        let place = LaunchOptions.current.isDemo ? archive.path : archive.currentPath(volumes: model.volumes)
+        let place = state.places[archive.id]
         let report = state.reports[archive.id]
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 14) {

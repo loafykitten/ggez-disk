@@ -84,22 +84,43 @@ public struct SystemActions: Sendable {
 
     // MARK: Ejecting
 
+    /// What tells one connected drive from the next. macOS gives a new number at every connection.
+    public struct DriveIdentity: Sendable, Equatable {
+        public var first: Int32
+        public var second: Int32
+
+        public init(first: Int32, second: Int32) {
+            self.first = first
+            self.second = second
+        }
+    }
+
     /// Ejects the whole drive the volume is on, the way Finder does. Never forces it.
-    public func eject(_ mount: String) async throws(ActionError) {
+    /// `expected`: the drive the user was looking at. Another one can appear in the same place.
+    public func eject(_ mount: String, expected: DriveIdentity) async throws(ActionError) {
         if case let .test(drives) = mode, !drives.contains(mount) {
             throw ActionError("Test mode only ejects the test drives.")
         }
         guard mount.hasPrefix("/Volumes/") else { throw ActionError("This drive can't be ejected.") }
-        // A folder on another computer isn't a drive. It's only disconnected.
         var info = statfs()
-        let isLocal = statfs(mount, &info) != 0 || info.f_flags & UInt32(MNT_LOCAL) != 0
+        guard statfs(mount, &info) == 0, Self.text(info.f_mntonname) == mount,
+              DriveIdentity(first: info.f_fsid.val.0, second: info.f_fsid.val.1) == expected
+        else { throw ActionError("This drive was disconnected or replaced.") }
+        // A folder on another computer isn't a drive. It's only disconnected. A drive is named by its
+        // device, which can't come to mean another one the way a place can.
+        let isLocal = info.f_flags & UInt32(MNT_LOCAL) != 0, device = Self.text(info.f_mntfromname)
+        guard !isLocal || device.hasPrefix("/dev/disk") else { throw ActionError("This drive can't be ejected.") }
         let output = await Command.run(
             "/usr/sbin/diskutil",
-            isLocal ? ["eject", mount] : ["unmount", mount],
+            isLocal ? ["eject", device] : ["unmount", mount],
             timeout: 60
         )
         if output.isSuccess { return }
         throw Self.ejectProblem(output.text + output.errors, didTimeOut: output.didTimeOut)
+    }
+
+    private static func text(_ tuple: some BitwiseCopyable) -> String {
+        withUnsafeBytes(of: tuple) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     /// "… failed to unmount: dissented by PID 78304 (/bin/sleep)"
@@ -133,17 +154,21 @@ public struct SystemActions: Sendable {
         let domain = "gui/\(getuid())", target = domain + "/" + item.label
         let result = await Command.run("/bin/launchctl", [isOn ? "enable" : "disable", target])
         guard result.isSuccess else { throw ActionError("macOS didn't accept the change.") }
-        // Fails if it's already in the wanted state, which is fine.
-        _ = isOn
-            ? await Command.run("/bin/launchctl", ["bootstrap", domain, item.file])
-            : await Command.run("/bin/launchctl", ["bootout", target])
+        let problem = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(
+                    returning: LaunchControl.apply(isOn: isOn, domain: domain, label: item.label, file: item.file)
+                )
+            }
+        }
+        if let problem { throw ActionError(problem) }
     }
 
     public func deleteSnapshot(_ snapshot: LocalSnapshot, helper: HelperClient?) async throws(ActionError) {
         try requireLive()
         guard let helper else { throw ActionError("Deleting snapshots needs the helper.") }
         do {
-            _ = try await helper.run(.deleteSnapshot(date: snapshot.id), as: Bool.self)
+            _ = try await helper.run(.deleteSnapshot(id: snapshot.id), as: Bool.self)
         } catch {
             throw ActionError(error.localizedDescription)
         }

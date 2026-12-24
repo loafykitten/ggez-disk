@@ -68,7 +68,13 @@ public final class HelperListener: NSObject, NSXPCListenerDelegate, Sendable {
 final class HelperSession: NSObject, HelperService, Sendable {
     private static let log = Logger(subsystem: Helper.label, category: "jobs")
     private let jobs: HelperJobs
-    private let recorder = Mutex<TraceRecorder?>(nil)
+    private struct Recording {
+        var recorder: TraceRecorder?
+        /// The app is gone. A job that was still waiting must not start anything now.
+        var hasEnded = false
+    }
+
+    private let recording = Mutex(Recording())
 
     init(jobs: HelperJobs) {
         self.jobs = jobs
@@ -94,15 +100,16 @@ final class HelperSession: NSObject, HelperService, Sendable {
         let encoder = JSONEncoder()
         switch job {
         case .startRecording:
-            try recorder.withLock { recorder in
-                guard recorder == nil else { throw HelperError("A recording is already running.") }
-                recorder = try TraceRecorder()
+            try recording.withLock { recording in
+                guard !recording.hasEnded else { throw HelperError("The app disconnected.") }
+                guard recording.recorder == nil else { throw HelperError("A recording is already running.") }
+                recording.recorder = try TraceRecorder()
             }
             return try encoder.encode(true)
         case .stopRecording:
-            let running = recorder.withLock { recorder in
-                defer { recorder = nil }
-                return recorder
+            let running = recording.withLock { recording in
+                defer { recording.recorder = nil }
+                return recording.recorder
             }
             guard let running else { throw HelperError("No recording is running.") }
             return try encoder.encode(running.stop())
@@ -111,9 +118,9 @@ final class HelperSession: NSObject, HelperService, Sendable {
     }
 
     func end() {
-        let running = recorder.withLock { recorder in
-            defer { recorder = nil }
-            return recorder
+        let running = recording.withLock { recording in
+            defer { recording = Recording(recorder: nil, hasEnded: true) }
+            return recording.recorder
         }
         _ = running?.stop()
     }

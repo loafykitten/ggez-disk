@@ -35,6 +35,9 @@ public enum HelperInstaller {
 
     /// Runs as root. The app's folder can be changed by other programs of the user, so the helper is
     /// copied to a place only root can write to first, and it's that copy that is checked and used.
+    ///
+    /// The place of the app comes from outside, so it travels encoded. The script itself is made of
+    /// nothing but plain letters and signs, which neither AppleScript nor the shell can misread.
     static func installScript(source: String, requirement: String) -> String {
         """
         set -eu
@@ -42,7 +45,8 @@ public enum HelperInstaller {
         umask 022
         work=$(mktemp -d /private/var/root/ggez-helper.XXXXXXXX)
         trap 'rm -rf "$work"' EXIT
-        cp \(quoted(source)) "$work/helper"
+        source=$(printf %s '\(Data(source.utf8).base64EncodedString())' | base64 -D)
+        cp "$source" "$work/helper"
         codesign --verify --strict -R=\(quoted(requirement)) "$work/helper"
         cat > "$work/daemon.plist" <<'GGEZ_END'
         \(daemonFile)
@@ -65,14 +69,28 @@ public enum HelperInstaller {
         """
     }
 
-    /// For the shell: nothing inside single quotes has a meaning, except the quote itself.
+    /// For the shell. Only for our own fixed texts.
     static func quoted(_ text: String) -> String {
-        "'" + text.replacing("'", with: "'\\''") + "'"
+        precondition(isPlain(text) && !text.utf8.contains(UInt8(ascii: "'")))
+        return "'" + text + "'"
     }
 
-    /// For AppleScript.
+    /// For AppleScript. Goes byte by byte: Swift sees a quotation mark followed by an accent as one
+    /// character that isn't a quotation mark, but AppleScript doesn't.
     static func literal(_ text: String) -> String {
-        "\"" + text.replacing("\\", with: "\\\\").replacing("\"", with: "\\\"") + "\""
+        precondition(isPlain(text))
+        var bytes: [UInt8] = [UInt8(ascii: "\"")]
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "\\") || byte == UInt8(ascii: "\"") { bytes.append(UInt8(ascii: "\\")) }
+            bytes.append(byte)
+        }
+        bytes.append(UInt8(ascii: "\""))
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Printable ASCII and line breaks.
+    static func isPlain(_ text: String) -> Bool {
+        text.utf8.allSatisfy { (32 ... 126).contains($0) || $0 == 10 }
     }
 
     @MainActor

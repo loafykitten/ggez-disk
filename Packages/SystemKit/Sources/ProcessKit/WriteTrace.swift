@@ -108,7 +108,7 @@ public struct WriteTally: Sendable {
             } else if field.hasPrefix("B=0x") {
                 size = Int64(field.dropFirst(4), radix: 16) ?? 0
                 index = skipSpaces(end)
-            } else if field.hasPrefix("[") {
+            } else if field.hasPrefix("["), !field.contains("]/") {
                 // "[  2]" is an error: the file wasn't opened.
                 return nil
             } else if !isData, field.hasPrefix("("), field.hasSuffix(")"), field.contains("_") {

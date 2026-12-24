@@ -16,7 +16,8 @@ public enum HelperJob: Codable, Sendable, Equatable {
     case startRecording
     case stopRecording
     case measure(paths: [String])
-    case deleteSnapshot(date: String)
+    /// One of Time Machine's on the startup drive.
+    case deleteSnapshot(id: UUID)
 }
 
 public struct HelperError: Error, Codable, Sendable, Equatable, LocalizedError {
@@ -35,7 +36,7 @@ public enum Helper {
     public static let label = "cafe.loafykitten.ggez-disk.helper"
     public static let appIdentifier = "cafe.loafykitten.ggez-disk"
     /// Goes up whenever the jobs or their answers change, so the app knows to offer an update.
-    public static let version = 1
+    public static let version = 2
 }
 
 /// One message in, one answer out. The kinds of messages are in `HelperJob`.

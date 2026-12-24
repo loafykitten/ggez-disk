@@ -99,6 +99,13 @@ struct CommandTests {
         #expect(!Command.runBlocking("/no/such/tool", []).isSuccess)
     }
 
+    @Test func `stops a tool that closed its output and hangs`() {
+        let started = Date.now
+        let output = Command.runBlocking("/bin/sh", ["-c", "exec >&- 2>&-; exec sleep 30"], timeout: 0.3)
+        #expect(output.didTimeOut)
+        #expect(Date.now.timeIntervalSince(started) < 5)
+    }
+
     @Test func `stops a tool that hangs`() {
         let started = Date.now
         let output = Command.runBlocking("/bin/sleep", ["30"], timeout: 0.3)
@@ -163,6 +170,13 @@ struct WriteTraceTests {
             "13:07:51.031581    WrData[S]       D=0x011c4927  B=0x4a000  /dev/disk3s1  sub folder/a 1.500000 b.txt "
                 + " 0.000097 W Web Content (Beta).1091304"
         ) == .init(process: "Web Content (Beta)", name: "sub folder/a 1.500000 b.txt", bytes: 0x4A000))
+        // Relative to an open folder, or to the working folder.
+        #expect(Self.entry("13:07:44.0  openat  F=4  (_WC____________)  [5]/x y                 0.000020   rm.1")?
+            .name == "x y")
+        #expect(Self.entry("13:07:44.0  openat  F=4  (_WC____________)  [-2]//private/tmp/x      0.000020   rm.1")?
+            .name == "/private/tmp/x")
+        #expect(Self
+            .entry("13:07:44.0  openat  [102]  (_WC____________)  x                      0.000020   rm.1") == nil)
         // Without a name there's nothing to say.
         #expect(Self
             .entry(

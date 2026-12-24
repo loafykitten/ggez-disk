@@ -53,21 +53,12 @@ struct HelperTests {
 
     @Test func `passes on what went wrong`() async {
         let setup = Setup()
-        await #expect(throws: HelperError("That isn't a snapshot's date.")) {
-            try await setup.client.run(.deleteSnapshot(date: "2026-12-24-130703; rm"), as: Bool.self)
+        await #expect(throws: HelperError("That snapshot isn't there any more.")) {
+            try await setup.client.run(.deleteSnapshot(id: UUID()), as: Bool.self)
         }
         await #expect(throws: HelperError("No recording is running.")) {
             try await setup.client.run(.stopRecording, as: WriteTrace.self)
         }
-    }
-
-    @Test(arguments: ["2026-12-24-130703"]) func `accepts snapshot dates`(_ text: String) {
-        #expect(HelperJobs.isSnapshotDate(text))
-    }
-
-    @Test(arguments: ["", "/", "2026-12-24", "2026-12-24-130703 ", "-2026-12-24-13070", "2026-12-24-130703\n"])
-    func `refuses anything else`(_ text: String) {
-        #expect(!HelperJobs.isSnapshotDate(text))
     }
 
     @Test func `only real mount points`() {
@@ -124,6 +115,48 @@ struct HelperTests {
         #expect(size.items == 4)
         #expect(size.allocated >= 1 << 20 && size.allocated < 3 << 19)
         #expect(size.unreadable == 0)
+    }
+
+    @Test func `measuring as root doesn't follow links on the way`() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("real/inside/file", Data(repeating: 1, count: 100_000))
+        try FileManager.default.createSymbolicLink(
+            atPath: folder.path + "/link",
+            withDestinationPath: folder.path + "/real"
+        )
+        let base = try #require(realpath(folder.path, nil).map { String(cString: $0) })
+        #expect(HelperJobs.measure(base + "/real/inside").allocated >= 100_000)
+        #expect(HelperJobs.measure(base + "/link/inside") == FolderSize(path: base + "/link/inside", unreadable: 1))
+    }
+
+    @Test func `nothing is recorded for an app that's gone`() async throws {
+        let session = HelperSession(jobs: HelperJobs())
+        session.end()
+        let answer = await withCheckedContinuation { continuation in
+            session.perform((try? JSONEncoder().encode(HelperJob.startRecording)) ?? Data()) { data, problem in
+                continuation.resume(returning: (data, problem))
+            }
+        }
+        #expect(answer.0 == nil)
+        #expect(try JSONDecoder()
+            .decode(HelperError.self, from: #require(answer.1)) == HelperError("The app disconnected."))
+    }
+
+    /// The rule against debuggable copies, tried on real programs signed with and without that right.
+    @Test func `a program that can be debugged is turned away`() throws {
+        let folder = try TemporaryFolder()
+        try folder.write("rights.plist", PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.get-task-allow": true], format: .xml, options: 0
+        ))
+        let rule = "!(entitlement[\"com.apple.security.get-task-allow\"] exists)"
+        for (name, arguments) in [("open", ["--entitlements", folder.path + "/rights.plist"]), ("closed", [])] {
+            let program = folder.path + "/" + name
+            try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: program)
+            #expect(Command.runBlocking("/usr/bin/codesign", ["-f", "-s", "-"] + arguments + [program]).isSuccess)
+            #expect(Command.runBlocking("/usr/bin/codesign", ["--verify", "-R=" + rule, program])
+                .isSuccess == (name == "closed"))
+        }
+        #expect(CodeIdentity.requirement(identifier: "a", team: "ABCDE12345")?.hasSuffix(rule) == true)
     }
 
     @Test func `records until it's stopped`() throws {

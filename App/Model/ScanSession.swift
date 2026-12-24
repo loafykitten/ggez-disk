@@ -393,9 +393,18 @@ final class ScanSession: Identifiable {
         isMeasuringHidden = true
         defer { isMeasuringHidden = false }
         let paths = await inBackground { _ in snapshot.tree.unreadableFolders.map { snapshot.tree.path($0) } }
-        guard let sizes: [FolderSize] = try? await helper.run(.measure(paths: paths)),
-              self.snapshot?.scan == snapshot.scan
-        else {
+        // In portions the helper accepts. All of them have to work, or the sum would be a wrong one.
+        var sizes: [FolderSize] = [], hasFailed = false
+        for start in stride(from: 0, to: paths.count, by: 1000) where !hasFailed {
+            let part = Array(paths[start ..< min(start + 1000, paths.count)])
+            if let measured: [FolderSize] = try? await helper.run(.measure(paths: part)) {
+                sizes += measured
+            } else {
+                hasFailed = true
+            }
+        }
+        guard self.snapshot?.scan == snapshot.scan else { return }
+        guard !hasFailed else {
             notice = "The helper couldn't measure those folders."
             return
         }

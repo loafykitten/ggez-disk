@@ -238,6 +238,8 @@ public struct RecordingResult: Sendable, Hashable {
 public final class FileRecorder: Sendable {
     private struct Notes {
         var paths: [String: UInt32] = [:]
+        /// Files that came into being, by ID, because they often get their final name later.
+        var created: Set<UInt64> = []
         var isIncomplete = false
     }
 
@@ -257,13 +259,20 @@ public final class FileRecorder: Sendable {
         self.root = root
         var context = FSEventStreamContext()
         context.info = Unmanaged.passUnretained(self).toOpaque()
-        let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes |
+        let flags = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes
+            | kFSEventStreamCreateFlagUseExtendedData |
             kFSEventStreamCreateFlagNoDefer
         let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let recorder = Unmanaged<FileRecorder>.fromOpaque(info).takeUnretainedValue()
             let list = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue()
-            recorder.note((list as? [String]) ?? [], UnsafeBufferPointer(start: flags, count: count))
+            let files = ((list as? [[String: Any]]) ?? []).map { entry in
+                (
+                    path: entry[kFSEventStreamEventExtendedDataPathKey] as? String ?? "",
+                    id: (entry[kFSEventStreamEventExtendedFileIDKey] as? NSNumber)?.uint64Value
+                )
+            }
+            recorder.note(files, UnsafeBufferPointer(start: flags, count: count))
         }
         guard let reference = FSEventStreamCreate(
             nil, callback, &context, [root] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3,
@@ -281,13 +290,14 @@ public final class FileRecorder: Sendable {
 
     deinit { close() }
 
-    private func note(_ paths: [String], _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
+    private func note(_ files: [(path: String, id: UInt64?)], _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
         let lost = UInt32(
             kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
                 | kFSEventStreamEventFlagKernelDropped
         )
         notes.withLock { notes in
-            for (path, flags) in zip(paths, flags) {
+            for (file, flags) in zip(files, flags) {
+                let path = file.path
                 if flags & lost != 0 { notes.isIncomplete = true }
                 guard flags & UInt32(kFSEventStreamEventFlagItemIsFile) != 0 else { continue }
                 if notes.paths[path] == nil, notes.paths.count >= Self.maximumFiles {
@@ -295,6 +305,8 @@ public final class FileRecorder: Sendable {
                     continue
                 }
                 notes.paths[path, default: 0] |= flags
+                let isNew = flags & UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemCloned) != 0
+                if isNew, let id = file.id { notes.created.insert(id) }
             }
         }
     }
@@ -343,12 +355,14 @@ public final class FileRecorder: Sendable {
                     kFSEventStreamEventFlagItemRenamed
                     | kFSEventStreamEventFlagItemCloned
             )
-            if born >= started.timeIntervalSince1970 - 1 {
-                new.append(file)
-            } else if flags & UInt32(kFSEventStreamEventFlagItemRenamed) != 0,
-                      flags & UInt32(kFSEventStreamEventFlagItemModified) == 0
-            {
-                // Unpacked files keep the dates they were packed with, so arriving here is what counts.
+            // Unpacked files get the dates they were packed with, and then macOS moves the date they were
+            // made back to exactly that. Notices alone don't prove it: macOS can repeat older ones.
+            let touched = Double(info.st_ctimespec.tv_sec) + Double(info.st_ctimespec.tv_nsec) / 1e9
+            let start = started.timeIntervalSince1970
+            let isUnpacked = notes.created.contains(info.st_ino) && touched >= start - 1
+                && info.st_mtimespec.tv_sec == info.st_birthtimespec.tv_sec
+                && info.st_mtimespec.tv_nsec == info.st_birthtimespec.tv_nsec
+            if born >= start - 1 || isUnpacked {
                 new.append(file)
             } else if flags & written != 0 {
                 changed.append(file)

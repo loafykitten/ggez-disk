@@ -20,6 +20,9 @@ public struct Archive: Codable, Sendable, Identifiable, Hashable {
     public var size: Int64
     /// How the last check went.
     public var wasIntact: Bool?
+    /// Names the file with the checksums. A new one for every time the folder is remembered, so a
+    /// half-finished renewal can't leave old facts beside new checksums.
+    var recordsID: UUID?
 
     public init(
         id: UUID = UUID(), name: String, path: String, drive: String?, placeOnDrive: String, remembered: Date,
@@ -37,10 +40,13 @@ public struct Archive: Codable, Sendable, Identifiable, Hashable {
         self.wasIntact = wasIntact
     }
 
-    /// Where it is now. Nil if its drive isn't connected.
+    /// Where it is now. Nil if its drive isn't connected. Can wait for a slow drive, so not on the
+    /// main thread.
     public func currentPath(volumes: [Volume]) -> String? {
         guard let drive else { return FileManager.default.fileExists(atPath: path) ? path : nil }
-        guard let volume = volumes.first(where: { $0.uuid == drive }) else { return nil }
+        // Shares on a network have no ID of their own, but are known by their server and name.
+        guard let volume = volumes.first(where: { ($0.uuid ?? Volume.permanentID(at: $0.mountPath)) == drive })
+        else { return nil }
         return volume.mountPath == "/" ? path : volume.mountPath + (placeOnDrive.isEmpty ? "" : "/" + placeOnDrive)
     }
 }
@@ -149,7 +155,7 @@ public final class ArchiveChecker: Sendable {
     }
 
     public func forget(_ archive: Archive) {
-        for file in [headerFile(archive.id), recordsFile(archive.id)] {
+        for file in [headerFile(archive.id), recordsFile(archive)] {
             try? FileManager.default.removeItem(at: file)
         }
     }
@@ -158,8 +164,8 @@ public final class ArchiveChecker: Sendable {
         folder.appending(path: id.uuidString + ".json")
     }
 
-    private func recordsFile(_ id: UUID) -> URL {
-        folder.appending(path: id.uuidString + ".files")
+    private func recordsFile(_ archive: Archive) -> URL {
+        folder.appending(path: (archive.recordsID ?? archive.id).uuidString + ".files")
     }
 
     private func save(_ data: Data, to file: URL) throws(OperationError) {
@@ -182,7 +188,7 @@ public final class ArchiveChecker: Sendable {
     }
 
     func records(of archive: Archive) -> [Record]? {
-        guard let packed = try? Data(contentsOf: recordsFile(archive.id)) as NSData,
+        guard let packed = try? Data(contentsOf: recordsFile(archive)) as NSData,
               let data = try? packed.decompressed(using: .lzfse) as Data
         else { return nil }
         return try? PropertyListDecoder().decode([Record].self, from: data)
@@ -216,10 +222,10 @@ public final class ArchiveChecker: Sendable {
         var info = statfs()
         let mount = statfs(path, &info) == 0
             ? withUnsafeBytes(of: info.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } : ""
-        let archive = Archive(
+        var archive = Archive(
             id: old?.id ?? UUID(), name: (shown as NSString).lastPathComponent, path: shown,
             drive: Volume.permanentID(at: path),
-            placeOnDrive: mount.count > 1 && path.hasPrefix(mount + "/") ? String(path.dropFirst(mount.count + 1)) : "",
+            placeOnDrive: mount == "/" ? "" : Self.path(path, below: mount) ?? "",
             remembered: .now, fileCount: records.count, size: files.reduce(0) { $0 + $1.size }
         )
         let encoder = PropertyListEncoder()
@@ -227,9 +233,17 @@ public final class ArchiveChecker: Sendable {
         guard let data = try? encoder.encode(records),
               let packed = try? (data as NSData).compressed(using: .lzfse) as Data
         else { throw .unsupported("The checksums couldn't be saved.") }
-        // The list first: a header without one would be an archive that can't be checked.
-        try save(packed, to: recordsFile(archive.id))
-        try save(archive)
+        // The list first, under a new name. Only when the header points to it does it count, and until
+        // then the old pair stays as it was.
+        archive.recordsID = UUID()
+        try save(packed, to: recordsFile(archive))
+        do throws(OperationError) {
+            try save(archive)
+        } catch {
+            try? FileManager.default.removeItem(at: recordsFile(archive))
+            throw error
+        }
+        if let old { try? FileManager.default.removeItem(at: recordsFile(old)) }
         return archive
     }
 
@@ -239,8 +253,9 @@ public final class ArchiveChecker: Sendable {
     public func check(_ archive: Archive, at path: String) throws(OperationError) -> ArchiveReport {
         guard let records = records(of: archive) else { throw .unsupported("The saved checksums are damaged.") }
         let (files, unreadable) = try list(path)
-        let current = Dictionary(files.map { ($0.path, $0) }) { first, _ in first }
-        progress.withLock { $0.bytesTotal = records.reduce(0) { $0 + (current[$1.path]?.size ?? 0) } }
+        // By bytes: Swift takes two spellings of an accent for the same name, but not every drive does.
+        let current = Dictionary(files.map { (Array($0.path.utf8), $0) }) { first, _ in first }
+        progress.withLock { $0.bytesTotal = records.reduce(0) { $0 + (current[Array($1.path.utf8)]?.size ?? 0) } }
         var report = ArchiveReport()
         func note(_ record: Record, _ kind: ArchiveReport.Problem.Kind) {
             report.problems.append(.init(path: record.path, kind: kind))
@@ -250,9 +265,12 @@ public final class ArchiveChecker: Sendable {
                 report.wasCancelled = true
                 return report
             }
-            guard let file = current[record.path] else {
+            guard let file = current[Array(record.path.utf8)] else {
                 // Inside a folder that can't be read, nobody knows whether it's there.
-                let isHidden = unreadable.contains { record.path == $0 || record.path.hasPrefix($0 + "/") }
+                let isHidden = unreadable.contains { $0.isEmpty || record.path == $0 || Self.path(
+                    record.path,
+                    below: $0
+                ) != nil }
                 note(record, isHidden ? .unreadable : .missing)
                 continue
             }
@@ -275,8 +293,8 @@ public final class ArchiveChecker: Sendable {
                 note(record, .unreadable)
             }
         }
-        let known = Set(records.map(\.path))
-        report.added = files.count { !known.contains($0.path) }
+        let known = Set(records.map { Array($0.path.utf8) })
+        report.added = files.count { !known.contains(Array($0.path.utf8)) }
         var updated = archive
         updated.checked = .now
         updated.wasIntact = report.isIntact
@@ -285,6 +303,16 @@ public final class ArchiveChecker: Sendable {
     }
 
     // MARK: Reading
+
+    /// The rest of `path` inside `folder`. Counts bytes, because an accent at the start of a name merges
+    /// with the slash before it as far as Swift's characters are concerned.
+    static func path(_ path: String, below folder: String) -> String? {
+        let path = path.utf8, folder = folder.utf8
+        guard path.count > folder.count + 1, path.starts(with: folder),
+              path[path.index(path.startIndex, offsetBy: folder.count)] == UInt8(ascii: "/")
+        else { return nil }
+        return String(decoding: path.dropFirst(folder.count + 1), as: UTF8.self)
+    }
 
     /// Files the system keeps for itself, which change all the time.
     private static let ignored: Set<String> = [
@@ -310,7 +338,7 @@ public final class ArchiveChecker: Sendable {
                     isCancelled = true
                     return
                 }
-                let place = String(String(cString: entry.pointee.fts_path).dropFirst(path.count + 1))
+                let place = Self.path(String(cString: entry.pointee.fts_path), below: path) ?? ""
                 switch Int32(entry.pointee.fts_info) {
                 case FTS_D where Self.ignored.contains((place as NSString).lastPathComponent):
                     fts_set(walk, entry, FTS_SKIP)

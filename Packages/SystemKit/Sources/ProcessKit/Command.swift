@@ -63,6 +63,15 @@ public enum Command {
                 streams[index].read()
             }
         }
+        // A tool can close its output and still not end.
+        while !didTimeOut, process.isRunning {
+            if ContinuousClock.now >= deadline {
+                didTimeOut = true
+                kill(process.processIdentifier, SIGKILL)
+            } else {
+                usleep(1000)
+            }
+        }
         process.waitUntilExit()
         return Output(
             status: process.terminationStatus, data: streams[0].data,

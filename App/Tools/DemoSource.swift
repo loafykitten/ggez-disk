@@ -488,8 +488,8 @@ nonisolated struct DemoSource: SystemSource {
 
     func snapshots() async -> [LocalSnapshot] {
         [
-            LocalSnapshot(id: "2026-12-23-181502", date: Self.ago(1)),
-            LocalSnapshot(id: "2026-12-22-171405", date: Self.ago(2)),
+            LocalSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001") ?? UUID(), date: Self.ago(1)),
+            LocalSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002") ?? UUID(), date: Self.ago(2)),
         ]
     }
 

@@ -32,10 +32,13 @@ public struct HelperJobs: Sendable {
                 timeout: 15
             ))
         case let .measure(paths):
-            return try encoder.encode(paths.prefix(5000).map { FolderSize.measure($0) })
-        case let .deleteSnapshot(date):
-            guard Self.isSnapshotDate(date) else { throw HelperError("That isn't a snapshot's date.") }
-            _ = try output("/usr/bin/tmutil", ["deletelocalsnapshots", date], timeout: 120)
+            guard paths.count <= 5000 else { throw HelperError("Too many folders at once.") }
+            return try encoder.encode(paths.map(Self.measure))
+        case let .deleteSnapshot(id):
+            let list = try LocalSnapshots.parse(output("/usr/sbin/diskutil", LocalSnapshots.listArguments, timeout: 60))
+            guard list.contains(where: { $0.id == id })
+            else { throw HelperError("That snapshot isn't there any more.") }
+            _ = try output("/usr/sbin/diskutil", LocalSnapshots.deleteArguments(id), timeout: 120)
             return try encoder.encode(true)
         case .startRecording, .stopRecording: throw HelperError("Recordings belong to a connection.")
         }
@@ -55,14 +58,9 @@ public struct HelperJobs: Sendable {
     /// Turns a startup item for the whole Mac off or back on. Its file stays as it is.
     private func setDaemon(_ label: String, isOn: Bool) throws {
         let file = try daemonFile(label)
-        let target = "system/" + label
-        if isOn {
-            _ = try output("/bin/launchctl", ["enable", target], timeout: 20)
-            // Fails if it's already loaded, which is fine.
-            _ = Command.runBlocking("/bin/launchctl", ["bootstrap", "system", file])
-        } else {
-            _ = try output("/bin/launchctl", ["disable", target], timeout: 20)
-            _ = Command.runBlocking("/bin/launchctl", ["bootout", target])
+        _ = try output("/bin/launchctl", [isOn ? "enable" : "disable", "system/" + label], timeout: 20)
+        if let problem = LaunchControl.apply(isOn: isOn, domain: "system", label: label, file: file) {
+            throw HelperError(problem)
         }
     }
 
@@ -97,9 +95,12 @@ public struct HelperJobs: Sendable {
 
     // MARK: Checks
 
-    /// "2026-12-24-130703", the way Time Machine names its snapshots.
-    static func isSnapshotDate(_ text: String) -> Bool {
-        text.wholeMatch(of: /[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}/) != nil
+    /// A link along the way could lead root somewhere the user never saw.
+    static func measure(_ path: String) -> FolderSize {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { return FolderSize(path: path, unreadable: 1) }
+        defer { close(descriptor) }
+        return FolderSize.measure(path)
     }
 
     static func isMountPoint(_ path: String) -> Bool {

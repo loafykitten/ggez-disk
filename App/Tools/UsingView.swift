@@ -119,7 +119,10 @@ final class UsingModel {
         namedBlocker = nil
         defer { isEjecting = false }
         do throws(ActionError) {
-            try await system.actions.eject(volume.mountPath)
+            let identity = SystemActions.DriveIdentity(
+                first: volume.fileSystem.first, second: volume.fileSystem.second
+            )
+            try await system.actions.eject(volume.mountPath, expected: identity)
             ejected = volume.name
             drive = nil
             holders[.drive] = nil

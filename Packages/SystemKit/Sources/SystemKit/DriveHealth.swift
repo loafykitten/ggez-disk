@@ -103,11 +103,11 @@ public struct BackupState: Sendable, Hashable {
 
 /// A saved state of the startup drive, kept by Time Machine on the drive itself.
 public struct LocalSnapshot: Sendable, Hashable, Identifiable {
-    /// "2026-12-24-130703"
-    public var id: String
+    /// The snapshot's own ID. Its date isn't enough: other drives can have one from the same second.
+    public var id: UUID
     public var date: Date
 
-    public init(id: String, date: Date) {
+    public init(id: UUID, date: Date) {
         self.id = id
         self.date = date
     }
@@ -239,18 +239,7 @@ public enum DriveHealth {
     }
 
     public static func snapshots() async -> [LocalSnapshot] {
-        await snapshots(Command.run("/usr/bin/tmutil", ["listlocalsnapshots", "/"]).text)
-    }
-
-    static func snapshots(_ text: String) -> [LocalSnapshot] {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
-        return text.split(separator: "\n").compactMap { line in
-            guard let match = line.firstMatch(of: /com\.apple\.TimeMachine\.([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})/),
-                  let date = formatter.date(from: String(match.1))
-            else { return nil }
-            return LocalSnapshot(id: String(match.1), date: date)
-        }
+        let output = await Command.run("/usr/sbin/diskutil", LocalSnapshots.listArguments, timeout: 40)
+        return LocalSnapshots.parse(output.data).map { LocalSnapshot(id: $0.id, date: $0.date) }
     }
 }

@@ -82,6 +82,15 @@ struct GrowthHistoryTests {
         ]).items.isEmpty)
     }
 
+    @Test func aHiddenPartIsNotGrowthOfTheWhole() {
+        #expect(history([["a": 510, "a/b": 500], ["a": 10, "a/b": nil], ["a": 510, "a/b": 500]]).items.isEmpty)
+        // What happens beside it is still seen.
+        let result = history([
+            ["a": 1500, "a/b": 500, "a/c": 1000], ["a": 0, "a/b": nil, "a/c": 0], ["a": 1500, "a/b": 500, "a/c": 1000],
+        ])
+        #expect(result.items.map(\.path) == [["a", "c"]])
+    }
+
     @Test func needsEnoughScansAndEnoughSize() {
         #expect(history([["a": 3000], ["a": 0]]).items.isEmpty)
         #expect(history([["a": 90], ["a": 0], ["a": 90]]).items.isEmpty)
