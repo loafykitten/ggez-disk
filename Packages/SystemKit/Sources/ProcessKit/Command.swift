@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import Synchronization
 
 /// Runs one of macOS's own tools and collects what it prints.
 public enum Command {
@@ -20,7 +19,7 @@ public enum Command {
     }
 
     /// Blocks until the tool is done. The program is always a full path, and arguments never pass
-    /// through a shell.
+    /// through a shell. Needs no other thread, so any number can run at the same time.
     public static func runBlocking(
         _ program: String, _ arguments: [String], timeout: TimeInterval = 20, maximumBytes: Int = 64 << 20
     ) -> Output {
@@ -40,32 +39,31 @@ public enum Command {
         } catch {
             return Output(status: -1, data: Data(), errors: error.localizedDescription, didTimeOut: false)
         }
-        let didTimeOut = Atomic<Bool>(false)
-        let watchdog = DispatchSource.makeTimerSource(queue: .global())
-        watchdog.schedule(deadline: .now() + timeout)
-        let pid = process.processIdentifier
-        let stop = StopFlag()
-        watchdog.setEventHandler { stop.stop(pid) }
-        watchdog.resume()
 
-        // Both pipes are emptied at the same time, or a full one would stall the tool.
-        let errorText = Mutex(Data())
-        let group = DispatchGroup()
-        let errorHandle = errors.fileHandleForReading.fileDescriptor
-        DispatchQueue.global().async(group: group) {
-            let data = drain(errorHandle, limit: 1 << 20)
-            errorText.withLock { $0 = data }
+        // Both pipes are emptied as they fill, or a full one would stall the tool.
+        var streams = [
+            Stream(descriptor: output.fileHandleForReading.fileDescriptor, limit: maximumBytes),
+            Stream(descriptor: errors.fileHandleForReading.fileDescriptor, limit: 1 << 20),
+        ]
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        var didTimeOut = false
+        while streams.contains(where: { !$0.isDone }) {
+            let left = deadline - .now
+            if left <= .zero {
+                // Still ours to end: it hasn't been waited for, so its ID can't belong to anyone else.
+                didTimeOut = true
+                kill(process.processIdentifier, SIGKILL)
+                break
+            }
+            var polls = streams.map { pollfd(fd: $0.isDone ? -1 : $0.descriptor, events: Int16(POLLIN), revents: 0) }
+            let wait = Int32(clamping: left.components.seconds * 1000 + left.components.attoseconds / 1_000_000_000_000_000 + 1)
+            guard poll(&polls, nfds_t(polls.count), wait) >= 0 || errno == EINTR else { break }
+            for index in streams.indices where polls[index].revents != 0 { streams[index].read() }
         }
-        let data = drain(output.fileHandleForReading.fileDescriptor, limit: maximumBytes)
         process.waitUntilExit()
-        stop.finish()
-        watchdog.cancel()
-        group.wait()
-        didTimeOut.store(stop.didStop, ordering: .relaxed)
         return Output(
-            status: process.terminationStatus, data: data,
-            errors: String(decoding: errorText.withLock(\.self), as: UTF8.self),
-            didTimeOut: didTimeOut.load(ordering: .relaxed)
+            status: process.terminationStatus, data: streams[0].data,
+            errors: String(decoding: streams[1].data, as: UTF8.self), didTimeOut: didTimeOut
         )
     }
 
@@ -78,34 +76,20 @@ public enum Command {
         }
     }
 
-    /// Ends a tool that takes too long, but never one that's already gone.
-    private final class StopFlag: Sendable {
-        private let state = Mutex((isDone: false, didStop: false))
-
-        func stop(_ pid: Int32) {
-            state.withLock { state in
-                guard !state.isDone else { return }
-                state.didStop = true
-                kill(pid, SIGKILL)
-            }
-        }
-
-        func finish() {
-            state.withLock { $0.isDone = true }
-        }
-
-        var didStop: Bool {
-            state.withLock(\.didStop)
-        }
-    }
-
-    private static func drain(_ descriptor: Int32, limit: Int) -> Data {
+    private struct Stream {
+        let descriptor: Int32
+        let limit: Int
         var data = Data()
-        var buffer = [UInt8](repeating: 0, count: 1 << 16)
-        while true {
+        var isDone = false
+
+        mutating func read() {
+            var buffer = [UInt8](repeating: 0, count: 1 << 16)
             let count = Darwin.read(descriptor, &buffer, buffer.count)
-            if count < 0, errno == EINTR { continue }
-            guard count > 0 else { return data }
+            if count < 0, errno == EINTR { return }
+            guard count > 0 else {
+                isDone = true
+                return
+            }
             // Keep reading past the limit, so the tool can finish.
             if data.count < limit { data.append(contentsOf: buffer[..<count]) }
         }

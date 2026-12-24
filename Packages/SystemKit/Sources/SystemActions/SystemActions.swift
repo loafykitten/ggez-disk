@@ -47,9 +47,17 @@ public struct SystemActions: Sendable {
 
     /// Whether the user may end it, and it wouldn't log them out.
     public static func canQuit(_ process: RunningProcess) -> Bool {
-        process.isMine && process.started != nil && process.pid > 1 && process.pid != getpid()
-            && !process.path.hasPrefix("/System/") && !process.path.hasPrefix("/usr/libexec/") && !process.path
-            .hasPrefix("/usr/sbin/")
+        guard process.isMine, process.started != nil, process.pid > 1, process.pid != getpid() else { return false }
+        // Preview, Terminal and Safari come with macOS, but are apps like any other.
+        let apps = ["/System/Applications/", "/System/Cryptexes/App/System/Applications/"]
+        if apps.contains(where: process.path.hasPrefix) { return true }
+        return !["/System/", "/usr/libexec/", "/usr/sbin/", "/sbin/"].contains(where: process.path.hasPrefix)
+    }
+
+    /// What ends a program politely. Shells at a prompt ignore the usual signal, and expect the one
+    /// they'd get from a closed window.
+    static func signal(for process: RunningProcess) -> Int32 {
+        ["zsh", "bash", "sh", "fish", "tcsh", "ksh", "dash"].contains((process.path as NSString).lastPathComponent) ? SIGHUP : SIGTERM
     }
 
     /// Asks a program to quit. Apps can still ask to save changes. Never forces anything.
@@ -68,7 +76,7 @@ public struct SystemActions: Sendable {
             else { throw ActionError("“\(process.displayName)” didn't accept being asked to quit.") }
             return
         }
-        guard kill(process.pid, SIGTERM) == 0 else {
+        guard kill(process.pid, Self.signal(for: process)) == 0 else {
             throw ActionError("“\(process.displayName)” couldn't be stopped.")
         }
     }
@@ -81,7 +89,10 @@ public struct SystemActions: Sendable {
             throw ActionError("Test mode only ejects the test drives.")
         }
         guard mount.hasPrefix("/Volumes/") else { throw ActionError("This drive can't be ejected.") }
-        let output = await Command.run("/usr/sbin/diskutil", ["eject", mount], timeout: 60)
+        // A folder on another computer isn't a drive. It's only disconnected.
+        var info = statfs()
+        let isLocal = statfs(mount, &info) != 0 || info.f_flags & UInt32(MNT_LOCAL) != 0
+        let output = await Command.run("/usr/sbin/diskutil", isLocal ? ["eject", mount] : ["unmount", mount], timeout: 60)
         if output.isSuccess { return }
         throw Self.ejectProblem(output.text + output.errors, didTimeOut: output.didTimeOut)
     }

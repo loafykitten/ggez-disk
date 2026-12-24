@@ -106,6 +106,22 @@ struct CommandTests {
         #expect(Date.now.timeIntervalSince(started) < 5)
     }
 
+    /// More than there are threads to go around, each needing its output read.
+    @Test func `many at once don't wait for each other`() async {
+        let count = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0 ..< 150 { group.addTask { await Command.run("/bin/sh", ["-c", "sleep 0.1; echo ok"]).text == "ok\n" } }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        #expect(count == 150)
+    }
+
+    @Test func `a child that keeps the output open doesn't hold us up`() {
+        let started = Date.now
+        let output = Command.runBlocking("/bin/sh", ["-c", "sleep 30 & echo hi"], timeout: 1)
+        #expect(output.text == "hi\n")
+        #expect(Date.now.timeIntervalSince(started) < 5)
+    }
+
     @Test func `a lot of output doesn't block`() {
         let output = Command.runBlocking("/usr/bin/seq", ["1", "300000"])
         #expect(output.isSuccess)
