@@ -73,7 +73,7 @@ final class ScanSession: Identifiable {
     }
 
     enum Tab: String, CaseIterable, Identifiable {
-        case browse = "Browse", largest = "Largest", cleanup = "Cleanup"
+        case browse = "Browse", largest = "Largest", changes = "Changes", cleanup = "Cleanup"
         var id: Self {
             self
         }
@@ -100,6 +100,9 @@ final class ScanSession: Identifiable {
     private(set) var isRescanning = false
     /// Folders the user might care about that couldn't be read.
     private(set) var unreadableCount = 0
+    /// Those that macOS keeps private. Full Disk Access opens most of them.
+    private(set) var privateCount = 0
+    let changes = ScanChanges()
     var hidesUnreadableNotice = false
     var notice: String?
 
@@ -170,6 +173,12 @@ final class ScanSession: Identifiable {
 
     var name: String {
         volume?.name ?? (PathMapper.system.finderPath(target.path) as NSString).lastPathComponent
+    }
+
+    /// Names what is scanned in the history. A drive keeps its name in there wherever it's connected.
+    private var place: String {
+        if let volume { return volume.uuid.map { "volume:" + $0 } ?? "path:" + volume.mountPath }
+        return "folder:" + PathMapper.system.finderPath(target.path)
     }
 
     var tree: FileTree? {
@@ -260,16 +269,16 @@ final class ScanSession: Identifiable {
         let result = await scanner.run()
         ticker.cancel()
         let removals = removals
-        var finished: (tree: FileTree, unreadable: Int)
+        var finished: (tree: FileTree, unreadable: (all: Int, isPrivate: Int))
         var applied: Int
         repeat {
             applied = removals.count
-            finished = await Task.detached { () -> (FileTree, Int) in
+            finished = await inBackground { _ in
                 var tree = result.tree
                 removals.apply(to: &tree)
                 if let volume, result.outcome == .complete { Self.account(volume, in: &tree) }
-                return (tree, tree.notableUnreadableCount)
-            }.value
+                return (tree, tree.unreadableCounts)
+            }
         } while removals.count != applied && scanID == id
         guard scanID == id else {
             return
@@ -277,7 +286,7 @@ final class ScanSession: Identifiable {
         self.scanner = nil
         waitingFolder = nil
         progress = result.progress
-        unreadableCount = finished.unreadable
+        (unreadableCount, privateCount) = finished.unreadable
         hidesUnreadableNotice = false
         elapsed = Date.now.timeIntervalSince(started)
 
@@ -295,8 +304,11 @@ final class ScanSession: Identifiable {
         hovered = nil
         // A rescan keeps the user where they were, if that folder still exists.
         current = oldPath.flatMap { tree.node(at: $0) }.flatMap { tree.isDirectory($0) ? $0 : nil } ?? FileTree.root
-        publish(TreeSnapshot(tree, scan: id))
+        changes.reset()
+        let snapshot = TreeSnapshot(tree, scan: id)
+        publish(snapshot)
         phase = .finished(result.outcome)
+        if result.outcome == .complete { changes.scanFinished(snapshot, place: place) }
         onTreeReplaced()
     }
 
@@ -414,6 +426,7 @@ final class ScanSession: Identifiable {
         self.snapshot = snapshot
         revision += 1
         preview = nil
+        changes.treeChanged(snapshot)
         let tree = snapshot.tree
         // Leave folders that no longer exist, and forget dead selections.
         while tree.isRemoved(current), let parent = tree.parent(current) {

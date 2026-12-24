@@ -99,7 +99,7 @@ struct TargetView: View {
                     text: "The drive went away during the scan, so sizes are incomplete."
                 )
             case .complete:
-                if session.unreadableCount > 0, !session.hidesUnreadableNotice { unreadableBanner }
+                if !session.hidesUnreadableNotice { unreadableBanner }
             }
         }
         if let notice = session.notice {
@@ -112,13 +112,24 @@ struct TargetView: View {
     }
 
     @ViewBuilder private var unreadableBanner: some View {
-        let count = session.unreadableCount.counted("folder")
-        let canHelp = model.access == .denied && session.volume.map { $0.kind == .startup } ?? true
-        Banner(
-            symbol: "lock", text: "Couldn't read \(count), so sizes may be a little low.",
-            onDismiss: { session.hidesUnreadableNotice = true }
-        ) {
-            if canHelp { Button("Give Access…") { model.showsAccessGuide = true } }
+        let isStartup = session.volume?.kind == .startup
+        if session.privateCount > 0, model.access != .granted {
+            Banner(
+                symbol: "lock", tint: .orange,
+                text: "macOS kept \(session.privateCount.counted("folder")) private, so sizes are too low. "
+                    + "Full Disk Access lets GGEZ Disk measure them.",
+                onDismiss: { session.hidesUnreadableNotice = true }
+            ) {
+                Button("Give Access…") { model.showsAccessGuide = true }
+            }
+        } else if session.unreadableCount > 0, !isStartup {
+            // On the startup drive, what's left belongs to macOS itself. That's normal, and only
+            // mentioned where the unaccounted space is explained.
+            Banner(
+                symbol: "lock",
+                text: "Couldn't read \(session.unreadableCount.counted("folder")), so sizes may be a little low.",
+                onDismiss: { session.hidesUnreadableNotice = true }
+            )
         }
     }
 

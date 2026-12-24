@@ -46,6 +46,14 @@ struct PerformanceTests {
         measure("largest files", limit: .milliseconds(200)) { _ = tree.largest(files) }
         measure("chart at root", limit: .milliseconds(50)) { _ = FolderContents(tree: tree, folder: 0) }
         measure("cleanup ideas", limit: .milliseconds(1500)) { _ = CleanupIdea.find(in: tree) }
+        measure("remember a scan", limit: .milliseconds(1500)) { _ = ScanSummary(tree) }
+        let summary = ScanSummary(tree)
+        measure("compare scans", limit: .milliseconds(1500)) { _ = ScanComparison(from: summary, to: summary) }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        if let data = try? encoder.encode(summary), let packed = try? (data as NSData).compressed(using: .lzfse) {
+            print("PERF remembered items: \(summary.names.count), on disk: \(packed.length / 1000) KB")
+        }
         measure("remove a folder", limit: .milliseconds(500)) {
             var copy = tree
             copy.remove([1], released: false)

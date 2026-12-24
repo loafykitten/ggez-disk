@@ -1,4 +1,5 @@
 import AppKit
+import FileOps
 import Foundation
 
 /// Launch arguments used by automated tests and demos.
@@ -7,6 +8,8 @@ struct LaunchOptions {
     var confinement: [String]?
     /// `--move-destination <path>`: used instead of the folder picker. Test mode only.
     var moveDestination: String?
+    /// `--history <folder>`: keep remembered scans here. Test mode only.
+    var historyPath: String?
     /// `--scan <path>`: start scanning right away.
     var scanPath: String?
     /// `--screen <name>`: put the window on the display whose name contains this.
@@ -38,6 +41,7 @@ struct LaunchOptions {
                 // A missing path must lock everything down, not unlock it.
                 confinement = (confinement ?? []) + [value() ?? ""]
             case "--move-destination": moveDestination = value()
+            case "--history": historyPath = value()
             case "--scan": scanPath = value()
             case "--screen": screenName = value()
             case "--window-size": windowSize = value().flatMap(Self.size)
@@ -57,6 +61,13 @@ struct LaunchOptions {
     private static func size(_ text: String) -> CGSize? {
         let parts = text.split(separator: "x").compactMap { Double($0) }
         return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : nil
+    }
+
+    /// Tests never read or add to the user's own history.
+    var history: ScanHistory {
+        guard isTestMode else { return ScanHistory() }
+        let standard = FileManager.default.temporaryDirectory.appending(path: "ggez-history-\(getpid())")
+        return ScanHistory(folder: historyPath.map { URL(filePath: $0) } ?? standard)
     }
 
     var isTestMode: Bool {

@@ -22,6 +22,13 @@ enum ItemIcon {
         }
     }
 
+    /// For things that aren't there any more.
+    static func generic(named name: String, isFolder: Bool) -> NSImage {
+        let suffix = (name as NSString).pathExtension.lowercased()
+        if isFolder { return cached("folder") { .folder } }
+        return cached("f." + suffix) { UTType(filenameExtension: suffix) ?? .data }
+    }
+
     private static func cached(_ key: String, _ type: () -> UTType) -> NSImage {
         if let image = byType[key] { return image }
         let image = NSWorkspace.shared.icon(for: type())

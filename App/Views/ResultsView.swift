@@ -15,6 +15,7 @@ struct ResultsView: View {
                     switch session.tab {
                     case .browse: BrowseView(session: session)
                     case .largest: LargestView(session: session, tree: tree)
+                    case .changes: ChangesView(session: session, tree: tree)
                     case .cleanup: CleanupView(session: session, tree: tree)
                     }
                 }
@@ -324,8 +325,12 @@ enum SyntheticInfo {
         var text = "Space in use that isn't in any file GGEZ Disk could see. It can be snapshots "
             + "(kept by Time Machine or macOS updates), file-system overhead, folders that couldn't be "
             + "read, or things moved to the Trash since the scan."
-        if session.unreadableCount > 0 {
-            text += " In this scan, \(session.unreadableCount.counted("folder")) couldn't be read."
+        let system = session.unreadableCount - session.privateCount
+        if session.privateCount > 0 {
+            text += " In this scan, macOS kept \(session.privateCount.counted("folder")) private."
+        }
+        if system > 0 {
+            text += " \(system.counted("folder")) can only be read by the system or another account, which is normal."
         }
         return text
     }

@@ -121,6 +121,13 @@ public extension FileTree {
         isDirectory(node) && Self.packageExtensions.contains(fileExtension(node))
     }
 
+    /// A folder that is best seen as one thing, judged by name alone.
+    static func isUnitName(_ name: String) -> Bool {
+        if toolFolders.contains(name) { return true }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return false }
+        return packageExtensions.contains(name[name.index(after: dot)...].lowercased())
+    }
+
     /// The path leads into an app, photo library or other package.
     static func isInsidePackage(_ path: String) -> Bool {
         path.split(separator: "/").contains { part in
