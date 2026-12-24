@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 struct PolicyTests {
-    private let policy = SafetyPolicy(ownApp: "/Applications/GGEZ Disk.app")
+    private let policy = SafetyPolicy(ownApp: "/Applications/GGEZ System.app")
     private static let home = NSHomeDirectory()
 
     /// "~" stands for the home folder.
@@ -16,8 +16,8 @@ struct PolicyTests {
         "/Volumes/Anything", "~", "~/Library", "~/Documents", "~/Desktop", "~/.Trash",
         "~/Library/Application Support", "~/Library/Keychains/login.keychain-db",
         "~/Library/Mobile Documents", "~/.Trash/old.zip", "/Users/Shared", "/Users/someone-else",
-        "/Users/someone-else/Documents", "/Applications/GGEZ Disk.app",
-        "/Applications/GGEZ Disk.app/Contents/Info.plist",
+        "/Users/someone-else/Documents", "/Applications/GGEZ System.app",
+        "/Applications/GGEZ System.app/Contents/Info.plist",
         // The same places by other spellings.
         "/System/Volumes/Data", "/System/Volumes/Data/Users", "/System/Volumes/Data~",
         "/System/Volumes/Data/private/var/db", "/system/library", "/USERS", "/users/someone-else/documents",
@@ -60,7 +60,7 @@ struct PolicyTests {
     }
 
     @Test func refusesFoldersHoldingThisApp() {
-        let policy = SafetyPolicy(ownApp: "/Users/someone/Apps/Tools/GGEZ Disk.app")
+        let policy = SafetyPolicy(ownApp: "/Users/someone/Apps/Tools/GGEZ System.app")
         #expect(policy.refusal(for: "/Users/someone/Apps") == .thisApp)
         #expect(policy.refusal(for: "/Users/someone/Apps/Other.app") == nil)
     }

@@ -35,19 +35,19 @@ struct ChangesView: View {
             message(
                 "This drive can't be compared",
                 "questionmark.circle",
-                "It has no ID to recognise it by, so GGEZ Disk couldn't be sure it's the same drive next time."
+                "It has no ID to recognise it by, so GGEZ System couldn't be sure it's the same drive next time."
             )
         } else if changes.couldNotSave {
             message(
                 "Couldn't remember this scan",
                 "exclamationmark.triangle",
-                "GGEZ Disk couldn't save its sizes, so there will be nothing to compare with next time."
+                "GGEZ System couldn't save its sizes, so there will be nothing to compare with next time."
             )
         } else {
             message(
                 "This is the first scan",
                 "clock.arrow.circlepath",
-                "GGEZ Disk remembers its sizes on this Mac. Scan again in a few days to see what grew."
+                "GGEZ System remembers its sizes on this Mac. Scan again in a few days to see what grew."
             )
         }
     }

@@ -162,7 +162,7 @@ struct ItemList: View {
                     if tree.flags(contents.folder).contains(.unreadable) {
                         ContentUnavailableView(
                             "Couldn't read this folder", systemImage: "lock",
-                            description: Text("There may be more in here than GGEZ Disk can see.")
+                            description: Text("There may be more in here than GGEZ System can see.")
                         )
                     } else {
                         ContentUnavailableView("This folder is empty", systemImage: "folder")
@@ -342,7 +342,7 @@ enum SyntheticInfo {
         if name == VolumeScan.systemName {
             return "The macOS system itself, which is locked and can't be made smaller."
         }
-        var text = "Space in use that isn't in any file GGEZ Disk could see. It can be snapshots "
+        var text = "Space in use that isn't in any file GGEZ System could see. It can be snapshots "
             + "(kept by Time Machine or macOS updates), file-system overhead, folders that couldn't be "
             + "read, or things moved to the Trash since the scan."
         let system = session.unreadableCount - session.privateCount - session.failedCount

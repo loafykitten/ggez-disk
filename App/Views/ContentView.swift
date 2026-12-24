@@ -124,13 +124,13 @@ struct AccessGuide: View {
         VStack(spacing: 18) {
             Image(systemName: "externaldrive.badge.checkmark")
                 .font(.system(size: 46)).foregroundStyle(.tint).padding(.top, 8)
-            Text("Let GGEZ Disk see the whole drive").font(.title2.weight(.semibold))
+            Text("Let GGEZ System see the whole drive").font(.title2.weight(.semibold))
             Text("macOS hides some folders, like Mail and app data, from every app until you allow it. "
                 + "Without Full Disk Access, those folders are skipped and totals come up short.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 8) {
                 Label("Click Open Settings", systemImage: "1.circle")
-                Label("Turn on GGEZ Disk in the list", systemImage: "2.circle")
+                Label("Turn on GGEZ System in the list", systemImage: "2.circle")
                 Label("Choose Quit & Reopen if macOS asks", systemImage: "3.circle")
             }
             Label("Only sizes and names are read. Nothing leaves this Mac.", systemImage: "lock.shield")

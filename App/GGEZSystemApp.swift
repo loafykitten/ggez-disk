@@ -1,12 +1,12 @@
 import SwiftUI
 
 @main
-struct GGEZDiskApp: App {
+struct GGEZSystemApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
 
     var body: some Scene {
-        Window("GGEZ Disk", id: "main") {
+        Window("GGEZ System", id: "main") {
             ContentView().environment(model).onAppear { delegate.basket = model.basket }
         }
         .defaultSize(width: 1180, height: 760)
@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let basket, basket.isBusy else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "GGEZ Disk is still working"
+        alert.messageText = "GGEZ System is still working"
         alert.informativeText = "It can stop safely and quit. Finished items stay finished, and anything half-done is undone."
         alert.addButton(withTitle: "Keep Working")
         alert.addButton(withTitle: "Stop and Quit")

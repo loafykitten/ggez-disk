@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds, checks and optionally installs GGEZ Disk.
+# Builds, checks and optionally installs GGEZ System.
 #   scripts/build.sh [--test] [--install] [--debug]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,24 +27,24 @@ if ((TEST)); then
   swift test --package-path Packages/DiskKit
 fi
 
-xcodebuild -project GGEZDisk.xcodeproj -scheme "GGEZ Disk" -configuration "$CONFIG" \
+xcodebuild -project GGEZSystem.xcodeproj -scheme "GGEZ System" -configuration "$CONFIG" \
   -derivedDataPath .build/DerivedData -destination 'platform=macOS,arch=arm64' build | xcbeautify --quiet
 
-APP=".build/DerivedData/Build/Products/$CONFIG/GGEZ Disk.app"
+APP=".build/DerivedData/Build/Products/$CONFIG/GGEZ System.app"
 echo "built: $APP"
 if ((INSTALL)); then
   mkdir -p "$HOME/Applications"
   # Swapped in whole, so a copy that's open right now keeps working until it's quit.
-  target="$HOME/Applications/GGEZ Disk.app"
+  target="$HOME/Applications/GGEZ System.app"
   staging=$(mktemp -d "$HOME/Applications/.ggez-install.XXXXXX")
-  ditto "$APP" "$staging/GGEZ Disk.app"
-  codesign --verify --strict "$staging/GGEZ Disk.app"
+  ditto "$APP" "$staging/GGEZ System.app"
+  codesign --verify --strict "$staging/GGEZ System.app"
   if [[ -e "$target" ]]; then mv "$target" "$staging/previous.app"; fi
-  if ! mv "$staging/GGEZ Disk.app" "$target"; then
+  if ! mv "$staging/GGEZ System.app" "$target"; then
     mv "$staging/previous.app" "$target"
     exit 1
   fi
   mkdir -p .build/previous
   mv "$staging" ".build/previous/$(date +%s)"
-  echo "installed: $HOME/Applications/GGEZ Disk.app"
+  echo "installed: $HOME/Applications/GGEZ System.app"
 fi

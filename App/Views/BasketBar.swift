@@ -282,7 +282,7 @@ private struct MoveSheet: View {
         SheetLayout(symbol: "arrow.right.doc.on.clipboard", tint: .accentColor, title: "Move \(title)?") {
             Text("To \(folder)").lineLimit(2).truncationMode(.middle)
             if plan.copiedCount > 0 {
-                Text("GGEZ Disk copies \(plan.bytesToCopy.formattedSize), checks every file, and then puts "
+                Text("GGEZ System copies \(plan.bytesToCopy.formattedSize), checks every file, and then puts "
                     + "the originals in the Trash. Empty the Trash when you're happy with the copies.")
             }
             if plan.renamedCount > 0 {

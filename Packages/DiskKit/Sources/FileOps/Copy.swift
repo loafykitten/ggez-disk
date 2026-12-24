@@ -200,7 +200,7 @@ extension FileOperations {
         ))
         // Keeps the data out of the cache, so reading it back really reads the drive.
         guard fcntl(output.raw, F_NOCACHE, 1) != -1 else {
-            throw .unsupported("That drive doesn't let GGEZ Disk check its copies.")
+            throw .unsupported("That drive doesn't let GGEZ System check its copies.")
         }
 
         update { $0.phase = .copying }

@@ -576,7 +576,7 @@ final class ScanSession: Identifiable {
     static func describe(_ error: ScanError) -> String {
         switch error {
         case let .cannotOpen(_, code) where code == EPERM || code == EACCES:
-            "macOS didn't allow GGEZ Disk to read this. Give it Full Disk Access and try again."
+            "macOS didn't allow GGEZ System to read this. Give it Full Disk Access and try again."
         case let .cannotOpen(_, code) where code == ENOENT || code == ENXIO:
             "It isn't there any more. The drive may have been disconnected."
         case let .cannotOpen(_, code):
