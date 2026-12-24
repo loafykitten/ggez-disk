@@ -37,7 +37,7 @@ public enum ScanError: Error, Equatable {
 
 /// Walks one volume or folder with several threads. Never follows links, never enters other
 /// drives, never reads file contents, and never triggers an iCloud download.
-public final class Scanner: Sendable {
+public final class DiskScanner: Sendable {
     /// Extra children of the root for space that isn't in any file. Filled in by `VolumeAccounting`.
     public struct SyntheticItem: Sendable {
         public var name: String
@@ -89,7 +89,7 @@ public final class Scanner: Sendable {
         guard ggez_identify(descriptor, &identity) == 0 else { throw .cannotOpen(path: path, code: errno) }
 
         let tree = FileTree(
-            rootPath: rootPath, fileSystem: FileSystemID(identity), rootFileID: identity.file_id
+            rootPath: rootPath, fileSystem: FileSystemID(identity), rootFileID: identity.file_id,
         )
         state = Mutex(State(tree: tree, queue: [
             Folder(node: FileTree.root, path: rootPath, fileID: identity.file_id, anchor: FileTree.root, depth: 0),
@@ -208,17 +208,8 @@ public final class Scanner: Sendable {
         }
     }
 
-    private struct Listing {
-        var items: [FileTree.NewItem] = []
-        var problem: Problem?
-
-        enum Problem {
-            case unreadable, vanished, otherVolume
-        }
-    }
-
     private func list(
-        _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>
+        _ folder: Folder, buffer: UnsafeMutableRawPointer, entries: UnsafeMutablePointer<ggez_entry>,
     ) -> Listing {
         var listing = Listing()
         let descriptor = ggez_open_directory(folder.path)
@@ -248,7 +239,7 @@ public final class Scanner: Sendable {
             let count = ggez_read_batch(descriptor, buffer, Self.bufferSize)
             if count == 0 { return listing }
             if count < 0 {
-                if errno == ENOTSUP || errno == EINVAL, listing.items.isEmpty {
+                if errno == ENOTSUP || errno == EINVAL, listing.batch.items.isEmpty {
                     listSlowly(descriptor, into: &listing)
                 } else {
                     listing.problem = .unreadable
@@ -261,7 +252,6 @@ public final class Scanner: Sendable {
                 listing.problem = .unreadable
                 return listing
             }
-            listing.items.reserveCapacity(listing.items.count + Int(count))
             for index in 0 ..< Int(count) {
                 add(entries[index], to: &listing)
             }
@@ -283,21 +273,24 @@ public final class Scanner: Sendable {
     private func finish(_ folder: Folder, _ listing: Listing) {
         var listing = listing
         if folder.node == FileTree.root {
-            listing.items += synthetic.map { FileTree.NewItem(name: Array($0.name.utf8), kind: .synthetic) }
+            for item in synthetic {
+                listing.batch.add(.init(kind: .synthetic), name: Array(item.name.utf8))
+            }
         }
-        let folders = listing.items.indices.filter {
-            listing.items[$0].kind == .directory && !listing.items[$0].flags.contains(.mountPoint)
+        let batch = listing.batch
+        let folders = batch.items.indices.filter {
+            batch.items[$0].kind == .directory && !batch.items[$0].flags.contains(.mountPoint)
         }
         // Built before taking the lock, because making strings is the slow part.
         let prefix = folder.path == "/" ? "/" : folder.path + "/"
-        let paths = folders.map { prefix + String(decoding: listing.items[$0].name, as: UTF8.self) }
+        let paths = folders.map { prefix + String(decoding: batch.name($0), as: UTF8.self) }
         var bytes: Int64 = 0
         var files = 0
-        for item in listing.items where item.kind != .directory && item.kind != .synthetic {
+        for item in batch.items where item.kind != .directory && item.kind != .synthetic {
             bytes += item.allocatedSize
             files += 1
         }
-        let folderCount = listing.items.count { $0.kind == .directory }
+        let folderCount = batch.items.count { $0.kind == .directory }
 
         condition.lock()
         state.withLock { state in
@@ -314,22 +307,22 @@ public final class Scanner: Sendable {
             case .vanished: state.tree.setFlag(.removed, on: folder.node)
             case nil: break
             }
-            guard !listing.items.isEmpty else { return }
-            if state.tree.count + listing.items.count > Self.maximumItems {
+            guard !batch.items.isEmpty else { return }
+            if state.tree.count + batch.items.count > Self.maximumItems {
                 state.tooLarge = true
                 state.queue.removeAll()
                 state.tree.setFlag(.unreadable, on: folder.node)
                 return
             }
-            let first = state.tree.appendChildren(listing.items, to: folder.node)
+            let first = state.tree.appendChildren(batch, to: folder.node)
             state.tree.addToPreview(bytes, from: folder.anchor)
             guard !state.tooLarge else { return }
             let depth = folder.depth + 1
             for (index, path) in zip(folders, paths) {
                 let node = first + NodeID(index)
                 state.queue.append(Folder(
-                    node: node, path: path, fileID: listing.items[index].fileID,
-                    anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth
+                    node: node, path: path, fileID: batch.items[index].fileID,
+                    anchor: depth <= Self.liveDepth ? node : folder.anchor, depth: depth,
                 ))
             }
         }
@@ -338,4 +331,62 @@ public final class Scanner: Sendable {
     }
 }
 
-private func add(_ entry: ggez_entry, to listing: inout Scanner.ListingAccess) {}
+private struct Listing {
+    var batch = FileTree.Batch()
+    var problem: Problem?
+
+    enum Problem {
+        case unreadable, vanished, otherVolume
+    }
+}
+
+private let mayShareBlocks: UInt64 = 0x1 // EF_MAY_SHARE_BLOCKS
+private let datalessFlag: UInt32 = 0x4000_0000 // SF_DATALESS
+
+private func add(_ entry: ggez_entry, to listing: inout Listing) {
+    guard let name = entry.name, entry.name_length > 0 else {
+        listing.problem = .unreadable // An entry we can't even name: the folder isn't fully known.
+        return
+    }
+    let rawName = UnsafeRawBufferPointer(start: name, count: Int(entry.name_length))
+    var item = FileTree.NewItem(kind: .other)
+    defer { listing.batch.add(item, name: rawName) }
+    func has(_ value: Int) -> Bool {
+        entry.valid & UInt32(value) != 0
+    }
+    if entry.error != 0 {
+        item.flags.insert(.unreadable)
+        return
+    }
+    switch entry.object_type {
+    case VREG.rawValue: item.kind = .file
+    case VDIR.rawValue: item.kind = .directory
+    case VLNK.rawValue: item.kind = .symlink
+    default: item.kind = .other
+    }
+    item.fileID = entry.file_id
+    item.modified = UInt32(clamping: entry.modified)
+    if entry.flags & datalessFlag != 0 { item.flags.insert(.dataless) }
+    if item.kind == .directory {
+        if has(GGEZ_HAS_MOUNTSTATUS), entry.mount_status != 0 { item.flags.insert(.mountPoint) }
+    } else {
+        item.logicalSize = max(0, entry.logical_size)
+        item.allocatedSize = max(0, entry.alloc_size)
+        item.linkCount = has(GGEZ_HAS_LINKCOUNT) ? entry.link_count : 1
+        if has(GGEZ_HAS_PRIVATE) {
+            item.flags.insert(.hasPrivateSize)
+            item.privateSize = min(max(0, entry.private_size), item.allocatedSize)
+        }
+        if entry.ext_flags & mayShareBlocks != 0 { item.flags.insert(.mayShareBlocks) }
+        if has(GGEZ_HAS_CLONEREFS), has(GGEZ_HAS_CLONEID), item.kind == .file {
+            item.cloneCount = entry.clone_refs
+            item.cloneID = entry.clone_id
+        }
+    }
+}
+
+extension FileSystemID {
+    init(_ identity: ggez_identity) {
+        self.init(first: identity.fsid.0, second: identity.fsid.1)
+    }
+}

@@ -4,11 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 name=$1 base=$2 focus=$3
+head=$(git rev-parse --short HEAD)
 out=".build/reviews/$name"
 mkdir -p "$out"
 cat > "$out/prompt.md" <<PROMPT
 You are an adversarial reviewer. Assume this change is wrong and try to prove it.
-Review \`git diff $base\` in this repository, including untracked files (\`git status\`).
+Review \`git diff $base..$head\` in this repository. Newer uncommitted work in the tree is not part of the review.
 Read docs/GGEZ_DISK_PLAN.md for the requirements; later milestones are not built yet, so don't report them as missing.
 
 Focus on: $focus

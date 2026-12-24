@@ -76,7 +76,8 @@ public struct FileTree: Sendable {
         self.rootPath = rootPath
         self.fileSystem = fileSystem
         let name = rootPath == "/" ? "/" : (rootPath as NSString).lastPathComponent
-        append(NewItem(name: Array(name.utf8), kind: .directory, fileID: rootFileID), parent: 0)
+        names.append(contentsOf: name.utf8)
+        append(NewItem(kind: .directory, fileID: rootFileID), nameLength: name.utf8.count, parent: 0)
     }
 
     // MARK: Reading
@@ -246,7 +247,6 @@ public struct FileTree: Sendable {
     // MARK: Building
 
     struct NewItem {
-        var name: [UInt8]
         var kind: Kind
         var flags: Flags = []
         var logicalSize: Int64 = 0
@@ -259,14 +259,31 @@ public struct FileTree: Sendable {
         var cloneID: UInt64 = 0
     }
 
-    private mutating func append(_ item: NewItem, parent: NodeID) {
+    /// New items with their names packed end to end, so a folder costs a few allocations, not one per file.
+    struct Batch {
+        var items: [NewItem] = []
+        var nameEnds: [Int] = []
+        var names: [UInt8] = []
+
+        mutating func add(_ item: NewItem, name: some Collection<UInt8>) {
+            names.append(contentsOf: name.prefix(Int(UInt16.max)))
+            nameEnds.append(names.count)
+            items.append(item)
+        }
+
+        func name(_ index: Int) -> ArraySlice<UInt8> {
+            names[(index == 0 ? 0 : nameEnds[index - 1]) ..< nameEnds[index]]
+        }
+    }
+
+    /// The name must already be at the end of `names`.
+    private mutating func append(_ item: NewItem, nameLength: Int, parent: NodeID) {
         let node = NodeID(kinds.count)
         parents.append(parent)
         firstChildren.append(0)
         childCounts.append(0)
-        nameOffsets.append(UInt32(names.count))
-        nameLengths.append(UInt16(clamping: item.name.count))
-        names.append(contentsOf: item.name.prefix(Int(UInt16.max)))
+        nameOffsets.append(UInt32(names.count - nameLength))
+        nameLengths.append(UInt16(nameLength))
         kinds.append(item.kind)
         flags.append(item.flags)
         logicalSizes.append(item.logicalSize)
@@ -279,19 +296,21 @@ public struct FileTree: Sendable {
         newest.append(item.modified)
         if item.linkCount > 1 || item.cloneCount > 1 {
             shared.append(SharedStorage(
-                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount, cloneID: item.cloneID
+                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount, cloneID: item.cloneID,
             ))
         }
     }
 
     /// Adds all of a folder's children at once. Returns the ID of the first.
     @discardableResult
-    mutating func appendChildren(_ items: [NewItem], to folder: NodeID) -> NodeID {
+    mutating func appendChildren(_ batch: Batch, to folder: NodeID) -> NodeID {
         let first = NodeID(kinds.count)
         firstChildren[Int(folder)] = first
-        childCounts[Int(folder)] = UInt32(items.count)
-        for item in items {
-            append(item, parent: folder)
+        childCounts[Int(folder)] = UInt32(batch.items.count)
+        for (index, item) in batch.items.enumerated() {
+            let name = batch.name(index)
+            names.append(contentsOf: name)
+            append(item, nameLength: name.count, parent: folder)
         }
         return first
     }
@@ -368,12 +387,10 @@ public struct FileTree: Sendable {
             totals[index] = own
             itemCounts[index] = 0
             newest[index] = kinds[index] == .directory ? 0 : modified[index]
-            if kinds[index] == .directory {
-                if flags[index].contains(.unreadable) {
-                    flags[index].insert(.incomplete)
-                } else {
-                    flags[index].remove(.incomplete)
-                }
+            if flags[index].contains(.unreadable) {
+                flags[index].insert(.incomplete)
+            } else {
+                flags[index].remove(.incomplete)
             }
         }
         // Children come after parents, so one backward pass adds everything up.

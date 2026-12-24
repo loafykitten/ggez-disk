@@ -17,5 +17,5 @@ let package = Package(
         .testTarget(name: "DiskKitTests", dependencies: ["DiskKit", "CBulkScan"]),
         .testTarget(name: "FileOpsTests", dependencies: ["FileOps", "DiskKit"]),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
 )
