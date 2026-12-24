@@ -38,6 +38,7 @@ final class TraceRecorder: Sendable {
 
     private func read(_ descriptor: Int32) {
         var rest: [UInt8] = []
+        rest.reserveCapacity(1 << 18)
         var buffer = [UInt8](repeating: 0, count: 1 << 18)
         while true {
             let count = Darwin.read(descriptor, &buffer, buffer.count)
@@ -46,11 +47,29 @@ final class TraceRecorder: Sendable {
             rest.append(contentsOf: buffer[..<count])
             guard let end = rest.lastIndex(of: 10) else { continue }
             tally.withLock { tally in
-                for line in rest[..<end].split(separator: 10) {
-                    tally.add(String(decoding: line, as: UTF8.self))
+                rest.withUnsafeBufferPointer { raw in
+                    var lineStart = 0
+                    var index = 0
+                    while index < end {
+                        if raw[index] == 10 {
+                            if index > lineStart {
+                                tally.add(UnsafeBufferPointer(rebasing: raw[lineStart ..< index]))
+                            }
+                            lineStart = index + 1
+                        }
+                        index += 1
+                    }
+                    if end > lineStart {
+                        tally.add(UnsafeBufferPointer(rebasing: raw[lineStart ..< end]))
+                    }
                 }
             }
-            rest.removeSubrange(...end)
+            let remaining = rest.count - (end + 1)
+            if remaining == 0 {
+                rest.removeAll(keepingCapacity: true)
+            } else {
+                rest.removeSubrange(...end)
+            }
         }
     }
 

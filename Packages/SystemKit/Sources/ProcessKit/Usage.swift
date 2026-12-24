@@ -30,15 +30,20 @@ public enum Usage {
     }()
 
     public static func all() -> Inspection<ProcessUsage> {
+        let pids = ProcessList.identifiers()
         var items: [ProcessUsage] = [], owners: [RunningProcess] = [], hidden = 0
-        for pid in ProcessList.identifiers() {
-            guard let process = ProcessList.process(pid) else { continue }
-            guard let usage = usage(of: pid) else {
-                hidden += 1
-                continue
+        items.reserveCapacity(pids.count)
+        owners.reserveCapacity(pids.count)
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: Int(4 * MAXPATHLEN)) { buffer in
+            for pid in pids {
+                guard let usage = usage(of: pid) else {
+                    if kill(pid, 0) == 0 || errno == EPERM { hidden += 1 }
+                    continue
+                }
+                guard let process = ProcessList.process(pid, pathBuffer: buffer) else { continue }
+                items.append(usage)
+                owners.append(process)
             }
-            items.append(usage)
-            owners.append(process)
         }
         return Inspection(items: items, processes: owners, hiddenProcesses: hidden)
     }

@@ -35,7 +35,10 @@ public struct RunningProcess: Codable, Sendable, Hashable, Identifiable {
     /// What a person would call it.
     public var displayName: String {
         guard let appPath else { return name }
-        return ((appPath as NSString).lastPathComponent as NSString).deletingPathExtension
+        let utf8 = appPath.utf8
+        let start = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+        let end = appPath.hasSuffix(".app") ? utf8.index(utf8.endIndex, offsetBy: -4) : utf8.endIndex
+        return String(decoding: utf8[start ..< end], as: UTF8.self)
     }
 
     /// Still the very same one, and not another with the same number.
@@ -58,17 +61,33 @@ public enum ProcessList {
     }
 
     public static func current() -> [RunningProcess] {
-        identifiers().compactMap(process)
+        let pids = identifiers()
+        var result: [RunningProcess] = []
+        result.reserveCapacity(pids.count)
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: Int(4 * MAXPATHLEN)) { buffer in
+            for pid in pids {
+                if let process = process(pid, pathBuffer: buffer) { result.append(process) }
+            }
+        }
+        return result
     }
 
     public static func process(_ pid: Int32) -> RunningProcess? {
+        withUnsafeTemporaryAllocation(of: UInt8.self, capacity: Int(4 * MAXPATHLEN)) { buffer in
+            process(pid, pathBuffer: buffer)
+        }
+    }
+
+    static func process(_ pid: Int32, pathBuffer: UnsafeMutableBufferPointer<UInt8>) -> RunningProcess? {
         var path = ""
-        var buffer = [UInt8](repeating: 0, count: Int(4 * MAXPATHLEN))
-        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
-        if length > 0 { path = String(decoding: buffer.prefix(Int(length)), as: UTF8.self) }
+        let length = proc_pidpath(pid, pathBuffer.baseAddress, UInt32(pathBuffer.count))
+        if length > 0 { path = String(decoding: pathBuffer.prefix(Int(length)), as: UTF8.self) }
         /// The kernel keeps only 15 or 31 characters of the name, so the file's name is better.
         func name(_ short: String) -> String {
-            path.isEmpty ? short : (path as NSString).lastPathComponent
+            guard !path.isEmpty else { return short }
+            let utf8 = path.utf8
+            let start = utf8.lastIndex(of: UInt8(ascii: "/")).map { utf8.index(after: $0) } ?? utf8.startIndex
+            return String(decoding: utf8[start...], as: UTF8.self)
         }
 
         var full = proc_bsdinfo()

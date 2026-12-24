@@ -45,6 +45,19 @@ public struct WriteTally: Sendable {
     }
 
     public mutating func add(_ line: some StringProtocol) {
+        let string = String(line)
+        let added = string.utf8.withContiguousStorageIfAvailable { buffer -> Bool in
+            add(buffer)
+            return true
+        }
+        if added == nil {
+            let copy = Array(string.utf8)
+            copy.withUnsafeBufferPointer { add($0) }
+        }
+    }
+
+    /// Parses directly from raw UTF-8 bytes so lines that aren't writes allocate nothing.
+    public mutating func add(_ line: UnsafeBufferPointer<UInt8>) {
         guard let write = Self.parse(line) else { return }
         let key = Key(process: write.process, name: write.name)
         if bytes[key] == nil, bytes.count >= limit {
@@ -62,68 +75,50 @@ public struct WriteTally: Sendable {
         )
     }
 
+    static func parse(_ line: some StringProtocol) -> WriteTrace.Entry? {
+        let string = String(line)
+        if let parsed = string.utf8.withContiguousStorageIfAvailable({ parse($0) }) { return parsed }
+        return Array(string.utf8).withUnsafeBufferPointer { parse($0) }
+    }
+
     /// Lines look like
     /// `13:07:37.284406  open   F=4  (RWC_T__________)  file.bin   0.000076   dd.1090880`
     /// `13:07:51.004638    WrData[A]   D=0x041a1e90  B=0x100000 /dev/disk3s1  file.bin   0.000468 W dd.1091300`
-    static func parse(_ line: some StringProtocol) -> WriteTrace.Entry? {
-        let bytes = Array(line.utf8)
+    static func parse(_ bytes: UnsafeBufferPointer<UInt8>) -> WriteTrace.Entry? {
+        let count = bytes.count
+        guard count > 0 else { return nil }
         let space = UInt8(ascii: " ")
         func skipSpaces(_ index: Int) -> Int {
-            var index = index
-            while index < bytes.count, bytes[index] == space {
-                index += 1
+            var idx = index
+            while idx < count, bytes[idx] == space {
+                idx += 1
             }
-            return index
+            return idx
         }
         func wordEnd(_ index: Int) -> Int {
-            var index = index
-            while index < bytes.count, bytes[index] != space {
-                index += 1
+            var idx = index
+            while idx < count, bytes[idx] != space {
+                idx += 1
             }
-            return index
-        }
-        func word(_ range: Range<Int>) -> String {
-            String(decoding: bytes[range], as: UTF8.self)
+            return idx
         }
 
         let callStart = skipSpaces(wordEnd(0))
         let callEnd = wordEnd(callStart)
-        guard callEnd > callStart, callEnd < bytes.count else { return nil }
-        let call = word(callStart ..< callEnd)
-        let isData = call.hasPrefix("WrData")
-        guard isData || call == "open" || call == "openat" || call == "open_nocancel" || call == "openat_nocancel"
-        else { return nil }
+        guard callEnd > callStart, callEnd < count else { return nil }
+        let isData = hasPrefix(bytes, at: callStart, end: callEnd, "WrData")
+        guard isData || isOpenCall(bytes, start: callStart, end: callEnd) else { return nil }
 
-        var index = skipSpaces(callEnd)
-        var size: Int64 = 0
-        var isWriting = isData
-        // Fields before the name each start with something a name practically never does.
-        fields: while index < bytes.count {
-            let end = wordEnd(index)
-            let field = word(index ..< end)
-            if field.hasPrefix("F=") || field.hasPrefix("D=0x") || field.hasPrefix("O=0x") || field
-                .hasPrefix("/dev/disk")
-            {
-                index = skipSpaces(end)
-            } else if field.hasPrefix("B=0x") {
-                size = Int64(field.dropFirst(4), radix: 16) ?? 0
-                index = skipSpaces(end)
-            } else if field.hasPrefix("["), !field.contains("]/") {
-                // "[  2]" is an error: the file wasn't opened.
-                return nil
-            } else if !isData, field.hasPrefix("("), field.hasSuffix(")"), field.contains("_") {
-                isWriting = field.dropFirst().prefix(2).contains("W")
-                index = skipSpaces(end)
-            } else {
-                break fields
-            }
-        }
-        guard isWriting, index < bytes.count else { return nil }
+        guard let (index, size) = scanFields(bytes, from: skipSpaces(callEnd), isData: isData) else { return nil }
 
         // From the end: "process.thread", maybe "W", and the time it took.
-        guard let dot = bytes.lastIndex(of: UInt8(ascii: ".")), dot > index,
-              bytes[(dot + 1)...].allSatisfy({ $0 >= 48 && $0 <= 57 || $0 == space })
-        else { return nil }
+        var dot = count - 1
+        while dot > index, bytes[dot] != UInt8(ascii: ".") {
+            let ch = bytes[dot]
+            guard (ch >= 48 && ch <= 57) || ch == space else { return nil }
+            dot -= 1
+        }
+        guard dot > index, bytes[dot] == UInt8(ascii: ".") else { return nil }
         guard let time = durationRange(in: bytes, from: index, to: dot) else { return nil }
         var processStart = skipSpaces(time.upperBound)
         if processStart + 1 < dot, bytes[processStart] == UInt8(ascii: "W"), bytes[processStart + 1] == space {
@@ -134,26 +129,154 @@ public struct WriteTally: Sendable {
             nameEnd -= 1
         }
         guard processStart < dot, nameEnd > index else { return nil }
-        var name = word(index ..< nameEnd)
+        var nameStart = index
         // "[-2]//private/…" is a name relative to the working folder; "[5]/x" to an open folder.
-        if name.hasPrefix("["), let close = name.firstIndex(of: "]") {
-            name = String(name[name.index(after: close)...])
-            if name.hasPrefix("//") { name.removeFirst() } else if name.hasPrefix("/") { name.removeFirst() }
+        if bytes[nameStart] == UInt8(ascii: "[") {
+            var close = nameStart + 1
+            while close < nameEnd, bytes[close] != UInt8(ascii: "]") {
+                close += 1
+            }
+            if close < nameEnd {
+                nameStart = close + 1
+                if nameStart < nameEnd, bytes[nameStart] == UInt8(ascii: "/") {
+                    nameStart += 1
+                }
+            }
         }
-        guard !name.isEmpty else { return nil }
-        return WriteTrace.Entry(process: word(processStart ..< dot), name: name, bytes: size)
+        guard nameStart < nameEnd else { return nil }
+        let process = String(decoding: bytes[processStart ..< dot], as: UTF8.self)
+        let name = String(decoding: bytes[nameStart ..< nameEnd], as: UTF8.self)
+        return WriteTrace.Entry(process: process, name: name, bytes: size)
+    }
+
+    private static func scanFields(
+        _ bytes: UnsafeBufferPointer<UInt8>, from start: Int, isData: Bool
+    ) -> (index: Int, size: Int64)? {
+        let count = bytes.count, space = UInt8(ascii: " ")
+        var index = start, size: Int64 = 0, isWriting = isData
+        while index < count {
+            var end = index
+            while end < count, bytes[end] != space {
+                end += 1
+            }
+            if hasPrefix(bytes, at: index, end: end, "F=")
+                || hasPrefix(bytes, at: index, end: end, "D=0x")
+                || hasPrefix(bytes, at: index, end: end, "O=0x")
+                || hasPrefix(bytes, at: index, end: end, "/dev/disk")
+            {
+                index = end
+            } else if hasPrefix(bytes, at: index, end: end, "B=0x") {
+                size = parseHex(bytes, start: index + 4, end: end)
+                index = end
+            } else if bytes[index] == UInt8(ascii: "["), !containsCloseSlash(bytes, start: index, end: end) {
+                // "[  2]" is an error: the file wasn't opened.
+                return nil
+            } else if !isData, bytes[index] == UInt8(ascii: "("), end - index >= 3,
+                      bytes[end - 1] == UInt8(ascii: ")"),
+                      containsByte(bytes, start: index, end: end, UInt8(ascii: "_"))
+            {
+                isWriting = bytes[index + 1] == UInt8(ascii: "W")
+                    || (index + 2 < end - 1 && bytes[index + 2] == UInt8(ascii: "W"))
+                index = end
+            } else {
+                break
+            }
+            while index < count, bytes[index] == space {
+                index += 1
+            }
+        }
+        return isWriting && index < count ? (index, size) : nil
+    }
+
+    private static func isOpenCall(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        switch end - start {
+        case 4: equals(bytes, start: start, "open")
+        case 6: equals(bytes, start: start, "openat")
+        case 13: equals(bytes, start: start, "open_nocancel")
+        case 15: equals(bytes, start: start, "openat_nocancel")
+        default: false
+        }
+    }
+
+    private static func hasPrefix(
+        _ bytes: UnsafeBufferPointer<UInt8>, at start: Int, end: Int, _ prefix: StaticString
+    ) -> Bool {
+        let len = prefix.utf8CodeUnitCount
+        guard end - start >= len else { return false }
+        return prefix.withUTF8Buffer { needle in
+            for i in 0 ..< len where bytes[start + i] != needle[i] {
+                return false
+            }
+            return true
+        }
+    }
+
+    private static func equals(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, _ target: StaticString) -> Bool {
+        let len = target.utf8CodeUnitCount
+        return target.withUTF8Buffer { needle in
+            for i in 0 ..< len where bytes[start + i] != needle[i] {
+                return false
+            }
+            return true
+        }
+    }
+
+    private static func containsByte(
+        _ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int, _ target: UInt8
+    ) -> Bool {
+        for i in start ..< end where bytes[i] == target {
+            return true
+        }
+        return false
+    }
+
+    private static func containsCloseSlash(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Bool {
+        guard end - start >= 2 else { return false }
+        for i in start ..< (end - 1) where bytes[i] == UInt8(ascii: "]") && bytes[i + 1] == UInt8(ascii: "/") {
+            return true
+        }
+        return false
+    }
+
+    private static func parseHex(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Int64 {
+        guard start < end else { return 0 }
+        var value: UInt64 = 0
+        for i in start ..< end {
+            let b = bytes[i]
+            let digit: UInt64
+            if b >= 48, b <= 57 {
+                digit = UInt64(b - 48)
+            } else if b >= 97, b <= 102 {
+                digit = UInt64(b - 87)
+            } else if b >= 65, b <= 70 {
+                digit = UInt64(b - 55)
+            } else {
+                return 0
+            }
+            let (shifted, overflow) = value.multipliedReportingOverflow(by: 16)
+            if overflow { return 0 }
+            value = shifted | digit
+        }
+        return Int64(exactly: value) ?? 0
     }
 
     /// The last thing shaped like " 0.000076 ". File names and process names can contain dots too.
-    private static func durationRange(in bytes: [UInt8], from start: Int, to end: Int) -> Range<Int>? {
+    private static func durationRange(
+        in bytes: UnsafeBufferPointer<UInt8>,
+        from start: Int,
+        to end: Int
+    ) -> Range<Int>? {
+        let count = bytes.count
         func isDigit(_ index: Int) -> Bool {
-            index < bytes.count && bytes[index] >= 48 && bytes[index] <= 57
+            index < count && bytes[index] >= 48 && bytes[index] <= 57
         }
         var index = end - 1
         while index > start {
             // Six digits behind the dot, a space after them, digits before.
-            if bytes[index] == UInt8(ascii: "."), (1 ... 6).allSatisfy({ isDigit(index + $0) }),
-               index + 7 < bytes.count, bytes[index + 7] == UInt8(ascii: " "), isDigit(index - 1)
+            if bytes[index] == UInt8(ascii: "."), index + 7 < count, bytes[index + 7] == UInt8(ascii: " "),
+               isDigit(index - 1),
+               isDigit(index + 1), isDigit(index + 2), isDigit(index + 3),
+               isDigit(index + 4), isDigit(index + 5), isDigit(index + 6)
             {
                 var first = index - 1
                 while first > start, isDigit(first - 1) {
