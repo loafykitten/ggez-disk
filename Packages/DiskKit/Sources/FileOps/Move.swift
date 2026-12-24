@@ -18,6 +18,8 @@ public struct MovePlan: Sendable {
     /// Things the copy won't keep, in plain words.
     public var warnings: [String] = []
     public var bytesToCopy: Int64 = 0
+    /// Including resource forks, which `bytesToCopy` leaves out.
+    public var spaceNeeded: Int64 = 0
     var keepsPermissions = true
 
     /// Items already on the destination drive are only renamed.
@@ -102,6 +104,7 @@ public extension FileOperations {
                         throw .unsupported("This contains links, which that drive's format can't keep.")
                     }
                     plan.bytesToCopy += listing.logical
+                    plan.spaceNeeded += listing.needed
                     // Room for folders and bookkeeping as well as contents.
                     needed += listing.needed + listing.needed / 100 + Int64(listing.itemCount) * 4096 + 1_000_000
                     splitsLinks = splitsLinks || listing.hasLinks

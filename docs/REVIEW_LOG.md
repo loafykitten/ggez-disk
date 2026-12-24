@@ -101,3 +101,9 @@ Additions still being checked when a folder is forgotten or the Basket is emptie
 Five runs on the test drives, in light and dark and at the smallest window size; every screenshot was looked at. Not covered: real pointer hovering and drag and drop, which the tool can't do.
 
 One smoke test ended up in a leftover debug copy that Codex's tool had opened itself, without the test lock. It only touched the test drive. Debug builds now refuse all file changes unless given a test area, use their own app ID, and the script fails if a copy without the lock is running. The smoke test was then repeated on the installed app.
+
+## Fix: moving downloaded files (reported by the user)
+
+Moving a folder with files downloaded from the internet failed with "can't keep extra information". `fcopyfile` rewrites their `com.apple.quarantine` mark with a new date, twice, and the check after copying compared it exactly. The mark is now set directly, which keeps it unchanged, and attributes are checked as the very last step. Verified with a copy of the user's own files.
+
+Two reviews, 10 findings. Fixed: loosening the check could hide changed flags (it's exact again), the warning counted items that weren't copied, blamed the wrong cause and left out resource forks, the Basket could change while a move was being planned, and the installer reused its staging folder. Not changed: the app is missing for an instant if the build script is interrupted while swapping it, and the warning relies on the last scan, so it says "about".

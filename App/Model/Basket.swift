@@ -368,7 +368,8 @@ final class Basket {
                     return .failure(error)
                 }
             }
-            work = nil
+            // Busy until the plan is on screen, so it always matches what's in the Basket.
+            defer { work = nil }
             if operations.wasCancelled { return }
             switch result {
             case let .failure(error):
