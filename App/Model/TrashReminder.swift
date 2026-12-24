@@ -27,12 +27,12 @@ final class TrashReminder {
         var freed: Int64
         var certainty: Certainty
 
-        /// Without some of its items, only a limit is known for the rest.
+        /// Once part of it is gone, there's no telling what the rest frees, so stop promising.
         mutating func keep(_ left: [Item]) {
             guard left.count < items.count else { return }
             items = left
-            freed = min(freed, left.reduce(0) { $0 + $1.size })
-            certainty = .upTo
+            freed = 0
+            certainty = .atLeast
         }
     }
 

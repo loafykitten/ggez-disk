@@ -62,18 +62,18 @@ struct AppCommands: Commands {
         CommandMenu("Go") {
             let session = model.currentSession
             Button("Back") { session?.goBack() }
-                .keyboardShortcut("[").disabled(session?.backStack.isEmpty != false)
+                .keyboardShortcut("[").disabled(session?.isBrowsing != true || session?.backStack.isEmpty != false)
             Button("Forward") { session?.goForward() }
-                .keyboardShortcut("]").disabled(session?.forwardStack.isEmpty != false)
+                .keyboardShortcut("]").disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
             Button("Enclosing Folder") { session?.goUp() }
-                .keyboardShortcut(.upArrow).disabled(session?.canGoUp != true)
+                .keyboardShortcut(.upArrow).disabled(session?.isBrowsing != true || session?.canGoUp != true)
         }
         CommandMenu("Scan") {
             let session = model.selection.map { model.session(for: $0) }
             Button(session?.tree == nil ? "Scan" : "Scan Again") { session?.startScan() }
-                .keyboardShortcut("r").disabled(session == nil || session?.isScanning == true || model.basket.isBusy)
+                .keyboardShortcut("r").disabled(session?.isReading != false || model.basket.isBusy)
             Button("Stop Scanning") { session?.cancelScan() }
-                .keyboardShortcut(".").disabled(session?.isScanning != true)
+                .keyboardShortcut(".").disabled(session?.isReading != true)
         }
     }
 }

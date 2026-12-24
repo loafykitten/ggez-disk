@@ -239,6 +239,53 @@ extension OperationTests {
 
         // MARK: From the adversarial review
 
+        @Test func cancellingStopsPartWayAndKeepsTheRest() throws {
+            let space = try Workspace()
+            for index in 0 ..< 50 {
+                try space.write("folder/\(index % 5)/file \(index)")
+            }
+            let box = OperationsBox()
+            let operations = space.operations(at: .deletedOne) { box.operations?.cancel() }
+            box.operations = operations
+            let plan = try operations.planDeletion(of: [space.item("folder")])
+            // 50 files and 6 folders, minus the one that was already deleted.
+            #expect(operations.deletePermanently(plan).error == .partlyDeleted(remaining: 55))
+            let left = FileManager.default.enumerator(atPath: space.path("folder"))?.allObjects.count
+            #expect(left == 54)
+            #expect(space.names() == ["folder"])
+        }
+
+        @Test func bothLinksToAFileCanBeDeleted() throws {
+            let space = try Workspace()
+            try space.write("one/a.bin")
+            try space.write("two/other")
+            link(space.path("one/a.bin"), space.path("two/b.bin"))
+            link(space.path("one/a.bin"), space.path("c.bin"))
+            let operations = space.operations()
+            let plan = try operations.planDeletion(of: [
+                space.item("one/a.bin"), space.item("c.bin"), space.item("two"),
+            ])
+            #expect(operations.deletePermanently(plan).map(\.outcome) == [.deleted, .deleted, .deleted])
+            #expect(space.names() == ["one"])
+        }
+
+        @Test func openAppsAreLeftAlone() throws {
+            let space = try Workspace()
+            try space.write("Apps/Editor.app/Contents/MacOS/Editor")
+            try space.write("Apps/Closed.app/Contents/MacOS/Closed")
+            let app = space.path("Apps/Editor.app")
+            let operations = FileOperations(
+                policy: TestDrives.policy, journal: space.journal, runningApps: { [app] }, hook: nil
+            )
+            for name in ["Apps", "Apps/Editor.app", "Apps/Editor.app/Contents"] {
+                let item = try space.item(name)
+                #expect(operations.planDeletion(of: [item]).problems.error == .appRunning("Editor"), "\(name)")
+                #expect(operations.trash([item]).error == .appRunning("Editor"), "\(name)")
+            }
+            let closed = try operations.planDeletion(of: [space.item("Apps/Closed.app")])
+            #expect(closed.items.count == 1)
+        }
+
         @Test func aFileSwappedInWhileDeletingSurvives() throws {
             let space = try Workspace()
             try space.write("folder/a.txt", "x")

@@ -26,6 +26,10 @@ public struct Volume: Identifiable, Hashable, Sendable {
     public var usedByOthers: Int64
     /// Only for the startup drive: the measured size of the sealed system, Preboot and VM volumes.
     public var systemSize: Int64
+    /// The drive's permanent ID, if its format has one.
+    public var uuid: String?
+    /// Changes every time the drive is connected.
+    public var fileSystem: FileSystemID
 
     public var id: String {
         mountPath
@@ -72,6 +76,7 @@ public struct Volume: Identifiable, Hashable, Sendable {
     private static let keys: Set<URLResourceKey> = [
         .volumeNameKey, .volumeLocalizedNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
         .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsReadOnlyKey, .volumeLocalizedFormatDescriptionKey,
+        .volumeUUIDStringKey,
     ]
 
     public init?(url: URL) {
@@ -81,6 +86,8 @@ public struct Volume: Identifiable, Hashable, Sendable {
         name = values.volumeLocalizedName ?? values.volumeName ?? url.lastPathComponent
         format = values.volumeLocalizedFormatDescription ?? ""
         isReadOnly = values.volumeIsReadOnly ?? false
+        uuid = values.volumeUUIDString
+        fileSystem = Self.fileSystem(at: mountPath == "/" ? PathMapper.dataVolume : mountPath) ?? .init()
 
         let device = DeviceInfo(mountPath: mountPath)
         medium = device.medium

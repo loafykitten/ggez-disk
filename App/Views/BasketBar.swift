@@ -240,8 +240,9 @@ private struct DeletionSheet: View {
     var body: some View {
         let title = plan.items.count == 1 ? "“\(plan.items[0].item.name)”" : plan.items.count.counted("item")
         SheetLayout(symbol: "trash.slash", tint: .red, title: "Delete \(title) permanently?") {
-            Text("This removes \(plan.itemCount.counted("file or folder", "files and folders")) "
-                + "(\(plan.size.formattedSize)). It can't be undone, and nothing goes to the Trash.")
+            Text("This removes \(plan.itemCount.counted("file or folder", "files and folders")). "
+                + "It can't be undone, and nothing goes to the Trash.")
+            Text(FreedText.short(model.basket.estimate)).fontWeight(.medium)
             if !plan.problems.isEmpty {
                 Text("These will be left alone:")
                 ProblemList(problems: plan.problems.compactMap(Basket.Report.Problem.init))

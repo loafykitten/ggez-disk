@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import DiskKit
 import Foundation
@@ -56,7 +57,8 @@ public struct OperationResult: Sendable {
 public final class FileOperations: Sendable {
     /// Points where tests interfere, to prove that a badly timed change does no harm.
     enum Stage: Equatable {
-        case checked, setAside, verifiedAside, copied, published, beforeTrashingSource
+        case checked, setAside, verifiedAside, deletedOne, copied, published, beforeTrashingSource
+        case committing
     }
 
     let policy: SafetyPolicy
@@ -65,6 +67,10 @@ public final class FileOperations: Sendable {
     private let cancelled = Atomic<Bool>(false)
     private let report: @Sendable (OperationProgress) -> Void
     let progress = Mutex(OperationProgress())
+    /// Files whose "changed" time was updated by this operation.
+    private let touchedFiles = Mutex<Set<UInt64>>([])
+    /// Where the apps that are open right now are.
+    private let runningApps: @Sendable () -> [String]
 
     public convenience init(
         policy: SafetyPolicy, journal: Journal = Journal(),
@@ -75,8 +81,12 @@ public final class FileOperations: Sendable {
 
     init(
         policy: SafetyPolicy, journal: Journal, report: @escaping @Sendable (OperationProgress) -> Void = { _ in },
+        runningApps: @escaping @Sendable () -> [String] = {
+            NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.path }
+        },
         hook: (@Sendable (Stage, String) -> Void)?
     ) {
+        self.runningApps = runningApps
         self.policy = policy
         self.journal = journal
         self.report = report
@@ -122,9 +132,32 @@ public final class FileOperations: Sendable {
 
     // MARK: Checking
 
+    var touched: Set<UInt64> {
+        touchedFiles.withLock(\.self)
+    }
+
+    func touch(_ fileID: UInt64) {
+        _ = touchedFiles.withLock { $0.insert(fileID) }
+    }
+
+    /// Removing an open app, or a folder with one in it, could make it crash with unsaved work.
+    private func refuseRunningApps(in path: String) throws(OperationError) {
+        func spelling(_ path: String) -> String {
+            PathMapper.system.finderPath(path).precomposedStringWithCanonicalMapping.lowercased()
+        }
+        let item = spelling(path)
+        for app in runningApps() {
+            let place = spelling(app)
+            if place == item || place.hasPrefix(item + "/") || item.hasPrefix(place + "/") {
+                throw .appRunning(((app as NSString).lastPathComponent as NSString).deletingPathExtension)
+            }
+        }
+    }
+
     /// Opens the item's folder and makes sure the item in it is the one that was scanned.
     func locate(_ item: FileItem) throws(OperationError) -> Descriptor {
         if let refusal = policy.refusal(for: item.path) { throw .refused(refusal) }
+        try refuseRunningApps(in: item.path)
         let parent = try Descriptor.folder(item.parent)
         guard try parent.fileSystem() == item.fileSystem else { throw .changed }
         guard try item.matches(parent.info(of: item.name)) else { throw .changed }

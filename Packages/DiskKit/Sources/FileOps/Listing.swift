@@ -39,17 +39,24 @@ struct Listing {
 
         /// Same item with the same contents. Renaming an item changes its own "changed" time,
         /// so that is only compared for what's inside.
-        func matches(_ other: Entry, compareChanged: Bool) -> Bool {
+        ///
+        /// `touched` holds files this operation changed itself: removing one hardlink updates the
+        /// "changed" time of all the others.
+        func matches(_ other: Entry, compareChanged: Bool, touched: Set<UInt64> = []) -> Bool {
             guard type == other.type, fileID == other.fileID, children.count == other.children.count,
                   modified.tv_sec == other.modified.tv_sec, modified.tv_nsec == other.modified.tv_nsec,
                   isFolder || size == other.size
             else { return false }
-            if compareChanged,
+            if compareChanged, !touched.contains(fileID),
                changed.tv_sec != other.changed.tv_sec || changed.tv_nsec != other.changed.tv_nsec
             { return false }
             return zip(children, other.children).allSatisfy {
-                $0.name == $1.name && $0.matches($1, compareChanged: true)
+                $0.name == $1.name && $0.matches($1, compareChanged: true, touched: touched)
             }
+        }
+
+        var totalCount: Int {
+            children.reduce(1) { $0 + $1.totalCount }
         }
 
         func visitAll(_ body: (Entry) throws -> Void) rethrows {

@@ -80,3 +80,22 @@ Threat model: other programs changing files at a bad moment, crashes, power loss
 ## Follow-up on those fixes (`c2a0def`), 12 findings, all fixed
 
 Additions still being checked when a folder is forgotten or the Basket is emptied are dropped. Scans running while something is removed take it out of their results too. Cancelling a scan early restores the earlier state. The Basket stays busy until the destination is refreshed and the result shown. Shared storage is worked out across all scans at once. The Trash reminder says "up to" once only part of a batch is left. Free space is measured per APFS container. Cleanup offers nothing when the scanned folder is itself inside an app or library.
+
+## M7: whole app (`a6e442e`), 10 findings, all fixed
+
+| Finding | Fix |
+|---|---|
+| A file saved into a folder during the final check of a move went to the Trash uncopied | The original is compared last, right before trashing |
+| Cancel didn't stop a permanent delete inside one big folder | Stops between files, puts the rest back |
+| Open apps could be removed | Refused, also when a folder contains one |
+| ⌘↑ then ⌘⌫ on another tab collected an unseen folder | Navigation only works while browsing |
+| Originals inside a scanned photo library were offered as "old files" | Nothing is offered from inside a package |
+| Deleting or moving two hardlinks together failed on the second | Changes made by the operation itself are allowed for |
+| A link deleted in one scan wasn't known in another | Shared with every scan of that drive |
+| Trash reminder could state too low a limit | No amount once part of a batch is gone |
+| Another drive with the same name showed the old results | Drives are matched by permanent ID; reconnected drives ask for a new scan |
+| Folder rescans couldn't be stopped | Stop button and ⌘. work for both |
+
+## Checks with Computer Use
+
+Five runs on the test drives, in light and dark and at the smallest window size; every screenshot was looked at. Not covered: real pointer hovering and drag and drop, which the tool can't do.

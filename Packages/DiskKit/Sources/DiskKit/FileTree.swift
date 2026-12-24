@@ -361,41 +361,73 @@ public struct FileTree: Sendable {
     /// `released` means the files are really gone. Files in the Trash still hold on to storage
     /// they share, so what the remaining copies would free doesn't change.
     public mutating func remove(_ nodes: some Sequence<NodeID>, released: Bool) {
-        var gone: [NodeID] = []
-        for node in withoutNested(nodes) where node != Self.root {
-            if released {
-                forEachItem(in: node) { gone.append($0) }
-            }
+        let nodes = withoutNested(nodes).filter { $0 != Self.root }
+        let shares = released ? shares(of: nodes) : ReleasedShares()
+        for node in nodes {
             flags[Int(node)].insert(.removed)
         }
-        if !gone.isEmpty { forgetShares(of: gone) }
+        release(shares)
         refresh()
     }
 
-    private mutating func forgetShares(of gone: [NodeID]) {
+    /// Hardlinks and clones that go away when files are deleted.
+    public struct ReleasedShares: Sendable {
         var links: [UInt64: UInt32] = [:]
-        for node in gone {
-            if let info = sharedStorage(node), info.linkCount > 1 { links[fileIDs[Int(node)], default: 0] += 1 }
-        }
         var clones: [UInt64: UInt32] = [:]
+
+        public init() {}
+
+        public var isEmpty: Bool {
+            links.isEmpty && clones.isEmpty
+        }
+
+        public mutating func merge(_ other: ReleasedShares) {
+            links.merge(other.links, uniquingKeysWith: +)
+            clones.merge(other.clones, uniquingKeysWith: +)
+        }
+    }
+
+    /// What deleting these items takes away from copies elsewhere, in this scan or another.
+    public func shares(of nodes: [NodeID]) -> ReleasedShares {
+        var gone: [NodeID] = []
+        for node in withoutNested(nodes) {
+            forEachItem(in: node) { gone.append($0) }
+        }
+        var shares = ReleasedShares()
+        for node in gone {
+            if let info = sharedStorage(node), info.linkCount > 1 { shares.links[fileIDs[Int(node)], default: 0] += 1 }
+        }
         var seen: Set<UInt64> = []
         for node in gone {
             guard let info = sharedStorage(node), info.cloneCount > 1, seen.insert(fileIDs[Int(node)]).inserted
             else { continue }
             // Clones are counted per file, so one goes only when its last link does.
-            if info.linkCount <= links[fileIDs[Int(node)]] ?? 1 { clones[cloneIDs[Int(node)], default: 0] += 1 }
-        }
-        for index in shared.indices {
-            let node = Int(shared[index].node)
-            if shared[index].linkCount > 1, let count = links[fileIDs[node]] {
-                shared[index].linkCount = max(1, shared[index].linkCount - min(count, shared[index].linkCount))
+            if info.linkCount <= shares.links[fileIDs[Int(node)]] ?? 1 {
+                shares.clones[cloneIDs[Int(node)], default: 0] += 1
             }
-            if shared[index].cloneCount > 1, let count = clones[cloneIDs[node]] {
+        }
+        return shares
+    }
+
+    /// Tells the remaining copies that others are gone. Returns whether that concerned any.
+    @discardableResult
+    public mutating func release(_ shares: ReleasedShares) -> Bool {
+        guard !shares.isEmpty else { return false }
+        var isChanged = false
+        for index in shared.indices where !flags[Int(shared[index].node)].contains(.removed) {
+            let node = Int(shared[index].node)
+            if shared[index].linkCount > 1, let count = shares.links[fileIDs[node]] {
+                shared[index].linkCount = max(1, shared[index].linkCount - min(count, shared[index].linkCount))
+                isChanged = true
+            }
+            if shared[index].cloneCount > 1, let count = shares.clones[cloneIDs[node]] {
                 shared[index].cloneCount = max(1, shared[index].cloneCount - min(count, shared[index].cloneCount))
                 // Its private size has grown by an amount only a rescan can tell.
                 if shared[index].cloneCount == 1 { flags[node].remove(.hasPrivateSize) }
+                isChanged = true
             }
         }
+        return isChanged
     }
 
     public enum GraftError: Error {

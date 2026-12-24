@@ -219,6 +219,14 @@ struct CleanupTests {
         #expect(ideas(tree)["installers"] == ["/Downloads/Setup.pkg"])
     }
 
+    @Test func originalsInsideAPhotoLibraryAreNotCalledOld() {
+        let old = tree(
+            at: "/Users/me/Pictures/Photos Library.photoslibrary/originals", [("0/video.mov", 900 * mega)],
+            modified: 1000
+        )
+        #expect(ideas(old).isEmpty)
+    }
+
     @Test func oldAndVirtualFiles() {
         let old = tree([
             ("Movies/old.mov", 200 * mega), ("Movies/small.mov", mega), ("VM/Windows.vmwarevm/disk", 900 * mega),

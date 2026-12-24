@@ -67,14 +67,19 @@ extension FileOperations {
             return keep("The drive couldn't confirm that the copy is safely stored.")
         }
         do throws(OperationError) {
-            guard try isUnchanged(listing, item, in: parent, since: started) else {
-                return keep("The original changed while it was being copied.")
-            }
             hook?(.beforeTrashingSource, item.path)
             try confirm(copied, named: published, in: folder)
             guard Volume.fileSystem(at: plan.destination) == plan.destinationSystem else { throw .changed }
+            // Last of all, because reading a big copy back takes a while, and anything saved into the
+            // original meanwhile isn't in the copy.
+            guard try isUnchanged(listing, item, in: parent, since: started) else {
+                return keep("The original changed while it was being copied.")
+            }
             if isCancelled { return keep(cancelReason) }
-            return try .moved(to: result, trashedAt: putInTrash(item, in: locate(item)))
+            hook?(.committing, item.path)
+            let trashed = try putInTrash(item, in: locate(item))
+            touch(item.fileID)
+            return .moved(to: result, trashedAt: trashed)
         } catch {
             return keep(error == .cancelled ? cancelReason : error.message)
         }
@@ -93,7 +98,7 @@ extension FileOperations {
         _ listing: Listing, _ item: FileItem, in parent: Descriptor, since started: time_t
     ) throws(OperationError) -> Bool {
         let now = try Listing(of: item.name, in: parent, isCancelled: { isCancelled })
-        guard now.root.matches(listing.root, compareChanged: true) else { return false }
+        guard now.root.matches(listing.root, compareChanged: true, touched: touched) else { return false }
         // Older drive formats only record whole seconds, so a very recent edit might not show.
         var isUncertain = false
         now.root.visitAll { entry in

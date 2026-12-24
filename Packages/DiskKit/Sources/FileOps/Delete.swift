@@ -70,7 +70,8 @@ public extension FileOperations {
         let parent = try locate(item)
         // Renaming resets this time, so it has to be compared before the item is moved aside.
         let current = try parent.info(of: item.name).st_ctimespec
-        guard current.tv_sec == listing.root.changed.tv_sec, current.tv_nsec == listing.root.changed.tv_nsec
+        guard touched.contains(item.fileID) || (current.tv_sec == listing.root.changed.tv_sec
+            && current.tv_nsec == listing.root.changed.tv_nsec)
         else { throw .changed }
         hook?(.checked, item.path)
 
@@ -109,7 +110,8 @@ public extension FileOperations {
         }
         do throws(OperationError) {
             let now = try Listing(of: item.name, in: staging)
-            guard item.matches(now.root), now.root.matches(listing.root, compareChanged: false) else { throw .changed }
+            guard item.matches(now.root),
+                  now.root.matches(listing.root, compareChanged: false, touched: touched) else { throw .changed }
         } catch {
             try putBack(error)
         }
@@ -138,6 +140,8 @@ public extension FileOperations {
     private func remove(
         _ entry: Listing.Entry, from folder: Descriptor, bin: Descriptor, device: dev_t
     ) throws(OperationError) -> Int {
+        // Stop between files. What's left is put back where it was.
+        if isCancelled { return entry.totalCount }
         if entry.isFolder {
             let info: stat
             do throws(OperationError) {
@@ -169,6 +173,8 @@ public extension FileOperations {
                 try rename(name, from: bin, to: folder, as: entry.name)
                 return 1
             }
+            if entry.links > 1 { touch(entry.fileID) }
+            hook?(.deletedOne, entry.name)
         }
         update { $0.itemsDone += 1 }
         return 0

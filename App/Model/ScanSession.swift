@@ -40,14 +40,14 @@ final nonisolated class TreeSnapshot: Sendable {
 /// Items removed while a scan was reading. It may have seen them before they went, so its results
 /// must have them taken out again.
 private final nonisolated class RemovalLog: Sendable {
-    private let entries = Mutex<[(files: [FileItem], released: Bool)]>([])
+    private let entries = Mutex<[[FileItem]]>([])
 
     var count: Int {
         entries.withLock(\.count)
     }
 
-    func add(_ files: [FileItem], released: Bool) {
-        entries.withLock { $0.append((files, released)) }
+    func add(_ files: [FileItem]) {
+        entries.withLock { $0.append(files) }
     }
 
     func clear() {
@@ -55,10 +55,10 @@ private final nonisolated class RemovalLog: Sendable {
     }
 
     func apply(to tree: inout FileTree) {
-        for entry in entries.withLock(\.self) {
-            let nodes = entry.files.compactMap { tree.node(for: $0) }
-            if !nodes.isEmpty { tree.remove(nodes, released: entry.released) }
-        }
+        // The scan may have read the remaining links before or after, so their counts stay as they
+        // are. That can only make the freed space look smaller than it is.
+        let nodes = entries.withLock { $0.flatMap(\.self) }.compactMap { tree.node(for: $0) }
+        if !nodes.isEmpty { tree.remove(nodes, released: false) }
     }
 }
 
@@ -150,6 +150,7 @@ final class ScanSession: Identifiable {
 
     @ObservationIgnored private var scanner: DiskScanner?
     @ObservationIgnored private var rescanner: DiskScanner?
+    @ObservationIgnored private var isRescanCancelled = false
     /// Identifies the latest scan, so a slow earlier one can't overwrite it.
     @ObservationIgnored private var scanID = UUID()
     /// What to go back to if a new scan is cancelled before it starts.
@@ -171,6 +172,16 @@ final class ScanSession: Identifiable {
 
     var tree: FileTree? {
         snapshot?.tree
+    }
+
+    /// Reading files, for the whole scan or one folder of it.
+    var isReading: Bool {
+        isScanning || isRescanning
+    }
+
+    /// Browsing is what's on screen, rather than another tab or search results.
+    var isBrowsing: Bool {
+        tree != nil && !isScanning && tab == .browse && searchText.isEmpty
     }
 
     var isScanning: Bool {
@@ -278,6 +289,7 @@ final class ScanSession: Identifiable {
 
     func cancelScan() {
         rescanner?.cancel()
+        isRescanCancelled = true
         if let scanner {
             scanner.cancel()
         } else if isScanning {
@@ -298,6 +310,7 @@ final class ScanSession: Identifiable {
               snapshot.isCurrent(node, from: snapshot.scan)
         else { return }
         isRescanning = true
+        isRescanCancelled = false
         removals.clear()
         defer {
             isRescanning = false
@@ -309,6 +322,7 @@ final class ScanSession: Identifiable {
             notice = "Couldn't rescan that folder. It may have been moved or deleted."
             return
         }
+        if isRescanCancelled { return }
         rescanner = scanner
         let result = await scanner.run()
         guard result.outcome == .complete else { return }
@@ -328,10 +342,10 @@ final class ScanSession: Identifiable {
     }
 
     /// Takes items out of the results after they were moved, trashed or deleted, whichever scan
-    /// they were chosen in.
-    func remove(_ files: [FileItem], released: Bool) async {
+    /// they were chosen in. `released` is what permanent deletion took away from copies elsewhere.
+    func remove(_ files: [FileItem], released: [FileSystemID: FileTree.ReleasedShares] = [:]) async {
         guard !files.isEmpty else { return }
-        if isScanning || isRescanning { removals.add(files, released: released) }
+        if isScanning || isRescanning { removals.add(files) }
         guard let tree else { return }
         let root = PathMapper.system.finderPath(tree.rootPath)
         let isRootGone = files.contains { file in
@@ -347,8 +361,10 @@ final class ScanSession: Identifiable {
         }
         _ = await changeTree { _, tree in
             let nodes = files.compactMap { tree.node(for: $0) }
-            guard !nodes.isEmpty else { return false }
-            tree.remove(nodes, released: released)
+            // A deleted link matters here even if it was outside this scan.
+            let isShared = tree.release(released[tree.fileSystem] ?? .init())
+            guard isShared || !nodes.isEmpty else { return false }
+            tree.remove(nodes, released: false)
             return true
         }
     }

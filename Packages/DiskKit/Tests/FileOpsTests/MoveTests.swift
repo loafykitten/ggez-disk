@@ -148,7 +148,7 @@ extension OperationTests {
         @Test func aWriteAfterTheLastCheckIsStillInTheTrash() throws {
             let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
             let path = try source.write("folder/a.txt", "one")
-            let operations = source.operations(at: .beforeTrashingSource) { Workspace.overwrite(path, "two") }
+            let operations = source.operations(at: .committing) { Workspace.overwrite(path, "two") }
             let outcome = try move(source.item("folder"), to: target.root, operations)
             source.clean(outcome)
             guard case let .moved(_, trash) = outcome else { throw Failure("\(outcome)") }
@@ -211,6 +211,31 @@ extension OperationTests {
         }
 
         // MARK: From the adversarial review
+
+        @Test func aFileSavedDuringTheFinalCheckIsNotTrashed() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("folder/a.txt", "one")
+            let late = source.path("folder/late.txt")
+            let operations = source.operations(at: .beforeTrashingSource) {
+                FileManager.default.createFile(atPath: late, contents: Data("new work".utf8))
+            }
+            guard case .copied = try move(source.item("folder"), to: target.root, operations)
+            else { throw Failure("trashed a file that was never copied") }
+            #expect(source.read("folder/late.txt") == "new work")
+        }
+
+        @Test func bothLinksToAFileCanBeMoved() throws {
+            let source = try Workspace(), target = try Workspace(on: "GGEZTiny")
+            try source.write("a.txt", "one")
+            link(source.path("a.txt"), source.path("b.txt"))
+            let operations = source.operations()
+            let results = try operations.move(operations.planMove(
+                of: [source.item("a.txt"), source.item("b.txt")], to: target.root
+            ))
+            results.forEach { source.clean($0.outcome) }
+            #expect(results.count { $0.isGone } == 2)
+            #expect(target.names() == ["a.txt", "b.txt"])
+        }
 
         @Test func aFileAddedBesideTheCopyIsNotDeleted() throws {
             let source = try Workspace(), target = try Workspace(on: "GGEZTiny")

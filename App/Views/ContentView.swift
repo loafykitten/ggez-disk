@@ -39,9 +39,9 @@ struct ContentView: View {
         let isReady = session?.tree != nil && session?.isScanning == false
         ToolbarItemGroup(placement: .navigation) {
             Button("Back", systemImage: "chevron.left") { session?.goBack() }
-                .disabled(!isReady || session?.backStack.isEmpty != false)
+                .disabled(session?.isBrowsing != true || session?.backStack.isEmpty != false)
             Button("Forward", systemImage: "chevron.right") { session?.goForward() }
-                .disabled(!isReady || session?.forwardStack.isEmpty != false)
+                .disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
         }
         if let session, isReady {
             ToolbarItem(placement: .principal) {
@@ -53,7 +53,13 @@ struct ContentView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 if session.isRescanning {
-                    ProgressView().controlSize(.small)
+                    Button {
+                        session.cancelScan()
+                    } label: {
+                        ProgressView().controlSize(.small)
+                    }
+                    .help("Rescanning. Click to stop.")
+                    .accessibilityLabel("Stop rescanning")
                 } else {
                     Button("Scan Again", systemImage: "arrow.clockwise") { session.startScan() }
                         .help("Scan again")

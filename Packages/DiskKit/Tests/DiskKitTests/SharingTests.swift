@@ -3,6 +3,21 @@ import Testing
 
 /// Hardlinks and clones when only part of the tree changes.
 struct SharingTests {
+    @Test func deletingALinkInOneScanUpdatesAnother() {
+        func scan(_ path: String) -> FileTree {
+            var tree = FileTree(rootPath: path)
+            tree.appendChildren([item("movie", 100, id: 7, links: 2)], to: 0)
+            tree.refresh()
+            return tree
+        }
+        let a = scan("/a")
+        var b = scan("/b")
+        #expect(b.estimateFreed(removing: [1]).atMost == 0)
+        let isChanged = b.release(a.shares(of: [1]))
+        #expect(isChanged)
+        #expect(b.estimateFreed(removing: [1]).atLeast == 100)
+    }
+
     @Test func copiesChosenInDifferentScansAreRecognised() {
         func scan(_ path: String, links: UInt32, id: UInt64 = 7) -> FileTree {
             var tree = FileTree(rootPath: path, fileSystem: .init(first: 1))

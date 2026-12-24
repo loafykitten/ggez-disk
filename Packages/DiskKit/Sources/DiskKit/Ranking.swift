@@ -121,6 +121,14 @@ public extension FileTree {
         isDirectory(node) && Self.packageExtensions.contains(fileExtension(node))
     }
 
+    /// The path leads into an app, photo library or other package.
+    static func isInsidePackage(_ path: String) -> Bool {
+        path.split(separator: "/").contains { part in
+            guard let dot = part.lastIndex(of: "."), dot != part.startIndex else { return false }
+            return packageExtensions.contains(part[part.index(after: dot)...].lowercased())
+        }
+    }
+
     /// Folders that tools fill and manage. What's inside means nothing to a person.
     internal func isToolFolder(_ node: NodeID) -> Bool {
         guard isDirectory(node), nameLengths[Int(node)] <= 14 else { return false }

@@ -223,6 +223,7 @@ private struct IdeaFinder {
                     && (names.contains(tree.rawName(node)) || extensions.contains(tree.fileExtension(node)))
             }
         case let .oldFiles(minimum):
+            if isRootManaged { return [] }
             var query = LargestQuery()
             query.subject = .files
             query.minimumSize = minimum
@@ -253,7 +254,7 @@ private struct IdeaFinder {
         let parts = root.split(separator: "/")
         return Self.managedPlaces.contains { root == $0 || root.hasPrefix($0 + "/") }
             || (parts.count > 2 && parts[0] == "Users" && parts[2] == "Library")
-            || parts.contains { $0.lowercased().hasSuffix(".app") }
+            || FileTree.isInsidePackage(root)
     }
 
     private func hasName(_ node: NodeID, _ name: String) -> Bool {

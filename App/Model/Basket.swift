@@ -418,9 +418,16 @@ final class Basket {
         let partial = results.filter { if case .failed(.partlyDeleted) = $0.outcome { true } else { false } }
             .map(\.item)
         let paths = Set((gone + stuck).map(\.path))
+        var shares: [FileSystemID: FileTree.ReleasedShares] = [:]
+        if released {
+            let deleted = Set(gone.map(\.path))
+            for selection in selections(of: items.filter { deleted.contains($0.file.path) }) {
+                shares[selection.tree.fileSystem, default: .init()].merge(selection.tree.shares(of: selection.nodes))
+            }
+        }
         for session in model?.sessions.values.map(\.self) ?? [] {
-            await session.remove(gone, released: released)
-            await session.remove(stuck, released: false)
+            await session.remove(gone, released: shares)
+            await session.remove(stuck)
             for item in partial {
                 if let node = session.tree?.node(for: item) { await session.rescanFolder(node) }
             }

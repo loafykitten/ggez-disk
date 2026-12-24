@@ -100,7 +100,15 @@ final class AppModel {
         let found = await Task.detached { Volume.mounted() }.value
         volumes = found
         for (target, session) in sessions {
-            if let volume = volume(for: target) { session.volume = volume }
+            guard let volume = volume(for: target) else { continue }
+            if session.tree != nil, session.volume?.uuid != volume.uuid {
+                // Another drive with the same name. The old results aren't about this one.
+                session.cancelScan()
+                sessions[target] = nil
+                basket.refresh(target)
+            } else {
+                session.volume = volume
+            }
         }
         if let selection, case .volume = selection, volume(for: selection) == nil, sessions[selection] == nil {
             self.selection = found.first.map { .volume($0.mountPath) }
@@ -119,6 +127,13 @@ final class AppModel {
                 await session.rescanFolder(node)
             }
         }
+    }
+
+    /// The drive was unplugged and connected again since it was scanned. macOS treats that as a new
+    /// drive, so files have to be read again before anything can be done with them.
+    func needsNewScan(_ session: ScanSession) -> Bool {
+        guard let tree = session.tree, let volume = volume(for: session.target) else { return false }
+        return volume.fileSystem != tree.fileSystem
     }
 
     func isConnected(_ target: ScanTarget) -> Bool {

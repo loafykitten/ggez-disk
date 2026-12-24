@@ -72,6 +72,12 @@ struct TargetView: View {
                 text: "This drive is disconnected. You're looking at the last scan."
             )
         }
+        if model.needsNewScan(session) {
+            Banner(
+                symbol: "externaldrive", tint: .orange,
+                text: "This drive was reconnected since the scan. Scan it again before changing anything."
+            ) { rescanButton }
+        }
         if case let .finished(outcome) = session.phase {
             switch outcome {
             case .cancelled:

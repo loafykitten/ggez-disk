@@ -58,6 +58,8 @@ public enum OperationError: Error, Equatable, Sendable {
     case missing
     case needsAdministrator
     case locked
+    /// The app with this name has to be quit first.
+    case appRunning(String)
     case notDownloaded
     case unreadable
     case noTrash
@@ -79,6 +81,7 @@ public enum OperationError: Error, Equatable, Sendable {
         case .missing: "This isn't there any more."
         case .needsAdministrator: "This needs an administrator. You can remove it in Finder."
         case .locked: "This is locked, or has locked files inside. Unlock it in Finder first."
+        case let .appRunning(name): "“\(name)” is open. Quit it first."
         case .notDownloaded: "Some of this is only in iCloud. Download it in Finder first."
         case .unreadable: "Some of this couldn't be read, so nothing was changed."
         case .noTrash: "This drive has no Trash."

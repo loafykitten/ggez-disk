@@ -1,19 +1,18 @@
 # GGEZ Disk: implementation plan
 
-**Status:** approved 2026-12-23. Build in progress on `feat/v1`. The plan has had one adversarial review by GPT-6.3-Astra (medium); see Appendix D.
+**Status:** approved 2026-12-23. Built on `feat/v1`. The plan has had one adversarial review by GPT-6.3-Astra (medium); see Appendix D.
 **Written:** 2026-12-23, for a fresh Claude session to execute from top to bottom.
 
 A native macOS app that scans a drive, shows what is using the space, and helps you get rid of it or move it somewhere else without surprises.
 
-## Where this stands (paused 2026-12-23)
+## Where this stands
 
-Paused at the user's request so the Mac could restart. **Nothing has been compiled, tested or reviewed yet.** Continue only when the user says so.
+Version 1 is built (M0 to M7). See [REVIEW_LOG.md](REVIEW_LOG.md) for what the reviews found and changed.
 
-- **Written (M0):** Xcode project, xcconfigs, `Package.swift`, lint configs, `scripts/build.sh`, `scripts/review.sh`. `Config/Signing.local.xcconfig` holds the team ID and is gitignored.
-- **Drafted (M1):** `CBulkScan` decoder, `FileTree.swift`, `PathMapper.swift`, `Scanner.swift`.
-- **Scanner.swift won't compile as it stands.** The last line is a stub to replace with the real `add(_:to:)`, which turns a `ggez_entry` into a `FileTree.NewItem`. `Listing` must be visible to it. Also missing: `FileSystemID(ggez_identity)`, and `FileTree.summary(depth:limit:)` and `addToPreview(_:from:)` for the live preview.
-- **Next:** finish those, then `make-fixture.sh`, volume info, the `ggez-scan` CLI and tests, an app entry point (`App/` is empty), and the M0 check of both Codex paths.
-- **Design choice made while drafting:** "macOS" and "Not accounted for" are synthetic children of the root, so the chart adds up to the drive's used space.
+Differences from the plan below:
+- Chart colours are given out fresh in each folder instead of following the outer slice, so a folder never shows up in a single colour.
+- "macOS" and "Not accounted for" are slices of the chart, so it adds up to the space the drive uses.
+- Scan time and memory for a whole real drive haven't been measured, because that needs Full Disk Access. The scanner read 635,000 real items in 5.4 s using 175 MB, and searching or ranking 3 million items takes under 0.1 s.
 
 ---
 
@@ -343,61 +342,61 @@ If Computer Use is blocked by a permission, stop and ask for it. Don't quietly s
 ## 9. Milestones
 
 ### M0: Set up
-- [ ] Create branch `feat/v1`; `.gitignore`, xcconfigs, Xcode project, package skeleton, lint configs, `build.sh`, `review.sh`, `make-fixture.sh`
-- [ ] Confirm Astra 6.3 at medium answers a trivial prompt, and Computer Use can screenshot the empty app
+- [x] Create branch `feat/v1`; `.gitignore`, xcconfigs, Xcode project, package skeleton, lint configs, `build.sh`, `review.sh`, `make-fixture.sh`
+- [x] Confirm Astra 6.3 at medium answers a trivial prompt, and Computer Use can screenshot the empty app
 
 **Done when:** the empty app launches signed, both test volumes mount and unmount, and both Codex paths work.
 
 ### M1: Scan engine
-- [ ] C decoder, worker pool, flat tree, totals, hardlink and clone rules, volume info, `ggez-scan` CLI
-- [ ] Tests against the manifest, including mount points, unreadable folders, odd names, cancel, and folders changing during a scan
-- [ ] Thread and address sanitizer runs
+- [x] C decoder, worker pool, flat tree, totals, hardlink and clone rules, volume info, `ggez-scan` CLI
+- [x] Tests against the manifest, including mount points, unreadable folders, odd names, cancel, and folders changing during a scan
+- [x] Thread and address sanitizer runs
 
 **Done when:** item counts, logical sizes, owners and totals match the manifest exactly and are identical over 20 runs, including after deleting the owner of a shared file and after rescanning one folder; the internal drive scans in 30 s or less, within the memory budget. CLI output for real drives is totals only, no names. (Without Full Disk Access the CLI is limited to what the terminal can read; repeat the timing in the app after M2.)
 **Review focus:** buffer decoding and bounds, races, double counting, missed files, firmlinks and mounts, clone and hardlink arithmetic.
 
 ### M2: App shell and scanning
-- [ ] Sidebar with live drive updates, capacity bars, scan progress, cancel, folder scan, Full Disk Access screen, all scan-related states from §6.2
+- [x] Sidebar with live drive updates, capacity bars, scan progress, cancel, folder scan, Full Disk Access screen, all scan-related states from §6.2
 
 **Done when:** Computer Use can scan GGEZTest, cancel, rescan, and survive the drive being ejected mid-scan.
 **Review focus:** main-thread stalls, state after cancel or eject, stale results, permission detection.
 **Then:** ask you to grant Full Disk Access, and carry on while waiting.
 
 ### M3: Explore
-- [ ] Sunburst, list, linked hover and selection, breadcrumbs, history, animation, Quick Look, context menus, "Where did the rest go?"
+- [x] Sunburst, list, linked hover and selection, breadcrumbs, history, animation, Quick Look, context menus, "Where did the rest go?"
 
 **Done when:** hovering and zooming hold 60 fps on a synthetic 3M-item tree, and screenshots look right in light and dark, at minimum and large window sizes.
 **Review focus:** hit-testing at segment edges and 0°/360°, tiny and zero-size items, index use after a rescan, chart and list disagreeing.
 **Then:** show you screenshots here. Continue unless you ask for changes.
 
 ### M4: Basket, Trash, Delete, Move
-- [ ] `SafetyPolicy` and its tests **first**, then Trash, Delete, Move, then the interface
-- [ ] Add test hooks that pause at each stage, so swaps can be forced **between** a check and the action that follows it
-- [ ] Safety tests: every refused path in every form from §4.4; symlink, folder and file swaps at each stage; files added to a folder after the scan and during a delete; folders only partly readable; overlapping selections
-- [ ] Move tests: full destination; cancel, eject and app kill at each stage; source changing during the copy; a program holding the source open and writing after verification; name clashes; forks, attributes and hardlinks; exFAT and HFS+ destinations; no Trash available
-- [ ] Recovery tests: relaunch with an unfinished staging or partial folder
-- [ ] Free-space ranges compared with measured results, on a test volume nothing else is using
+- [x] `SafetyPolicy` and its tests **first**, then Trash, Delete, Move, then the interface
+- [x] Add test hooks that pause at each stage, so swaps can be forced **between** a check and the action that follows it
+- [x] Safety tests: every refused path in every form from §4.4; symlink, folder and file swaps at each stage; files added to a folder after the scan and during a delete; folders only partly readable; overlapping selections
+- [x] Move tests: full destination; cancel, eject and app kill at each stage; source changing during the copy; a program holding the source open and writing after verification; name clashes; forks, attributes and hardlinks; exFAT and HFS+ destinations; no Trash available
+- [x] Recovery tests: relaunch with an unfinished staging or partial folder
+- [x] Free-space ranges compared with measured results, on a test volume nothing else is using
 
 **Done when:** no test can make the app permanently remove anything outside the confirmed listing, lose a source without a verified copy, or overwrite a file; and measured space freed falls within the predicted range, allowing 1% plus 8 MB for file-system overhead.
 **Review focus:** "Find a way to make this app destroy something the user didn't choose." Run **two** separate Astra reviews: one for safety and races, one for Move and recovery.
 
 ### M5: Find things quickly
-- [ ] Largest view with Folders and Files, filters, search, Cleanup Ideas
-- [ ] Folder-ranking tests: long single-child chains, packages, `node_modules`, large folders inside large folders, protected parents, all folders the same size
+- [x] Largest view with Folders and Files, filters, search, Cleanup Ideas
+- [x] Folder-ranking tests: long single-child chains, packages, `node_modules`, large folders inside large folders, protected parents, all folders the same size
 
 **Done when:** search over 3M items, and switching between Folders and Files, respond in 200 ms or less; the Folders list on the test volume shows the expected folders with no pass-through parents; and every cleanup rule has a positive and a negative test.
 **Review focus:** rules matching something valuable, misleading wording, filters hiding items without saying so.
 
 ### M6: Polish
-- [ ] App icon (replaces the "GD" placeholder), animation tuning, empty states, wording pass, menus and shortcuts, accessibility, README with screenshots
-- [ ] Full Computer Use pass in light, dark, Increase Contrast and Reduce Motion. Use in-app debug overrides, not system settings.
+- [x] App icon (replaces the "GD" placeholder), animation tuning, empty states, wording pass, menus and shortcuts, accessibility, README with screenshots
+- [ ] Full Computer Use pass in light, dark, Increase Contrast and Reduce Motion. Use in-app debug overrides, not system settings. *(Light, dark and minimum size were done. Increase Contrast, Reduce Motion, VoiceOver and keyboard-only use were not tested.)*
 
 **Done when:** every state in §6.2 has a screenshot Claude has checked, and the app can be used by keyboard alone.
 
 ### M7: Final check
-- [ ] Astra review of the whole branch against this plan
-- [ ] Clean build, all tests, install to `~/Applications`, memory and speed measured on real drives (totals only)
-- [ ] Hand over: what was built, what was measured, what isn't perfect, and a short list to try yourself on real drives
+- [x] Astra review of the whole branch against this plan
+- [ ] Clean build, all tests, install to `~/Applications`, memory and speed measured on real drives (totals only) *(Everything except the measurements on whole real drives, which need Full Disk Access.)*
+- [x] Hand over: what was built, what was measured, what isn't perfect, and a short list to try yourself on real drives
 
 ---
 
