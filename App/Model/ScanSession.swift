@@ -1,7 +1,9 @@
 import DiskKit
 import FileOps
 import Foundation
+import HelperKit
 import Observation
+import ProcessKit
 import Synchronization
 
 /// What the user asked to scan.
@@ -105,6 +107,9 @@ final class ScanSession: Identifiable {
     /// Those where something went wrong, rather than being off limits.
     private(set) var failedCount = 0
     let changes = ScanChanges()
+    /// What the helper found in folders this scan couldn't read.
+    private(set) var hiddenSpace: HiddenSpace?
+    private(set) var isMeasuringHidden = false
     var hidesUnreadableNotice = false
     var notice: String?
 
@@ -306,6 +311,7 @@ final class ScanSession: Identifiable {
         largest = nil
         ideas = nil
         searchResult = nil
+        hiddenSpace = nil
         backStack = []
         forwardStack = []
         selection = []
@@ -380,6 +386,36 @@ final class ScanSession: Identifiable {
             return
         }
         onTreeReplaced()
+    }
+
+    func measureHidden(with helper: HelperClient) async {
+        guard let snapshot, !isMeasuringHidden else { return }
+        isMeasuringHidden = true
+        defer { isMeasuringHidden = false }
+        let paths = await inBackground { _ in snapshot.tree.unreadableFolders.map { snapshot.tree.path($0) } }
+        // In portions the helper accepts. All of them have to work, or the sum would be a wrong one.
+        var sizes: [FolderSize] = [], hasFailed = false
+        for start in stride(from: 0, to: paths.count, by: 1000) where !hasFailed {
+            let part = Array(paths[start ..< min(start + 1000, paths.count)])
+            if let measured: [FolderSize] = try? await helper.run(.measure(paths: part)) {
+                sizes += measured
+            } else {
+                hasFailed = true
+            }
+        }
+        guard self.snapshot?.scan == snapshot.scan else { return }
+        guard !hasFailed else {
+            notice = "The helper couldn't measure those folders."
+            return
+        }
+        hiddenSpace = HiddenSpace(
+            size: sizes.reduce(0) { $0 + $1.allocated },
+            largest: sizes.sorted { $0.allocated > $1.allocated }.prefix(5).filter { $0.allocated > 0 }.map { .init(
+                path: $0.path,
+                allocated: $0.allocated
+            ) },
+            stillUnreadable: sizes.reduce(0) { $0 + $1.unreadable }
+        )
     }
 
     /// Takes items out of the results after they were moved, trashed or deleted, whichever scan
@@ -576,7 +612,7 @@ final class ScanSession: Identifiable {
     static func describe(_ error: ScanError) -> String {
         switch error {
         case let .cannotOpen(_, code) where code == EPERM || code == EACCES:
-            "macOS didn't allow GGEZ Disk to read this. Give it Full Disk Access and try again."
+            "macOS didn't allow GGEZ System to read this. Give it Full Disk Access and try again."
         case let .cannotOpen(_, code) where code == ENOENT || code == ENXIO:
             "It isn't there any more. The drive may have been disconnected."
         case let .cannotOpen(_, code):

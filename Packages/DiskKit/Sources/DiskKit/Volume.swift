@@ -167,6 +167,11 @@ public struct Volume: Identifiable, Hashable, Sendable {
     public static func availableSpace(at path: String) -> Int64? {
         space(at: path)?.available
     }
+
+    /// Whether `path` sits on a solid-state drive, a rotating disk, or something unknown.
+    public static func medium(at path: String) -> Medium {
+        DeviceInfo(mountPath: path).medium
+    }
 }
 
 private struct DeviceInfo {

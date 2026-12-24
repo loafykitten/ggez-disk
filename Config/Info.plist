@@ -8,7 +8,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>cafe.loafykitten.ggez-disk.item</string>
 			<key>UTTypeDescription</key>
-			<string>GGEZ Disk item</string>
+			<string>GGEZ System item</string>
 			<key>UTTypeConformsTo</key>
 			<array><string>public.data</string></array>
 		</dict>

@@ -58,7 +58,7 @@ final class TrashReminder {
         let freed = batches.reduce(0) { $0 + $1.freed }
         // Files that share storage with copies elsewhere may give nothing back.
         guard freed >= 1_000_000 else {
-            return "\(count.counted("item")) from GGEZ Disk \(count == 1 ? "is" : "are") in the Trash."
+            return "\(count.counted("item")) from GGEZ System \(count == 1 ? "is" : "are") in the Trash."
         }
         let kinds = Set(batches.map(\.certainty))
         let amount = switch (kinds.contains(.atLeast), kinds.contains(.upTo)) {

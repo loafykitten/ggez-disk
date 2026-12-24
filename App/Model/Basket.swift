@@ -109,7 +109,7 @@ final class Basket {
     private(set) var waitingDrives: [String] = []
 
     let policy: SafetyPolicy
-    private let journal = Journal()
+    private let journal = LaunchOptions.current.journal
     private weak var model: AppModel?
     @ObservationIgnored private var operations: FileOperations?
     @ObservationIgnored private var estimateTask: Task<Void, Never>?

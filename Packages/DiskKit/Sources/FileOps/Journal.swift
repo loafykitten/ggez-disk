@@ -67,7 +67,7 @@ public struct Journal: Sendable {
             guard fcntl(parent.raw, F_FULLFSYNC) != -1 else { throw OperationError.system(EIO) }
         } catch {
             remove(entry.id)
-            throw .unsupported("GGEZ Disk couldn't save its safety notes, so nothing was changed.")
+            throw .unsupported("GGEZ System couldn't save its safety notes, so nothing was changed.")
         }
     }
 

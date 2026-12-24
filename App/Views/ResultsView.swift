@@ -162,7 +162,7 @@ struct ItemList: View {
                     if tree.flags(contents.folder).contains(.unreadable) {
                         ContentUnavailableView(
                             "Couldn't read this folder", systemImage: "lock",
-                            description: Text("There may be more in here than GGEZ Disk can see.")
+                            description: Text("There may be more in here than GGEZ System can see.")
                         )
                     } else {
                         ContentUnavailableView("This folder is empty", systemImage: "folder")
@@ -228,7 +228,7 @@ struct ItemRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: ItemIcon.image(for: node, in: tree)).resizable().frame(width: 22, height: 22)
+            ItemIconView(node: node, tree: tree, size: 22)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     Text(tree.name(node)).lineLimit(1).truncationMode(.middle)
@@ -260,7 +260,15 @@ struct ItemRow: View {
     @ViewBuilder private var badges: some View {
         let flags = tree.flags(node)
         if tree.kind(node) == .synthetic {
-            info("info.circle", SyntheticInfo.text(for: tree.rawName(node), session: session))
+            if tree.rawName(node) == VolumeScan.unaccountedName {
+                Button { showsInfo = true } label: {
+                    Image(systemName: "info.circle").font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).help("What this can be")
+                .popover(isPresented: $showsInfo) { HiddenSpaceView(session: session) }
+            } else {
+                info("info.circle", SyntheticInfo.text(for: tree.rawName(node), session: session))
+            }
         } else if flags.contains(.mountPoint) {
             info("externaldrive", "Another drive appears here. Scan it separately to see what's on it.")
         } else if flags.contains(.sharedCopy) {
@@ -342,7 +350,7 @@ enum SyntheticInfo {
         if name == VolumeScan.systemName {
             return "The macOS system itself, which is locked and can't be made smaller."
         }
-        var text = "Space in use that isn't in any file GGEZ Disk could see. It can be snapshots "
+        var text = "Space in use that isn't in any file GGEZ System could see. It can be snapshots "
             + "(kept by Time Machine or macOS updates), file-system overhead, folders that couldn't be "
             + "read, or things moved to the Trash since the scan."
         let system = session.unreadableCount - session.privateCount - session.failedCount

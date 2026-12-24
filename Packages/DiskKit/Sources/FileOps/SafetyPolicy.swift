@@ -24,7 +24,7 @@ public enum Refusal: Error, Equatable, Sendable {
         case .containsDrive: "Another drive is connected inside this folder."
         case .containsProtected: "This contains items macOS needs."
         case .alreadyInTrash: "This is in the Trash. Empty the Trash in Finder to remove it."
-        case .thisApp: "This is GGEZ Disk itself."
+        case .thisApp: "This is GGEZ System itself."
         case .outsideTestArea: "Test mode only allows changes on the test drives."
         }
     }

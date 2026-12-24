@@ -117,7 +117,7 @@ struct TargetView: View {
             Banner(
                 symbol: "lock", tint: .orange,
                 text: "macOS kept \(session.privateCount.counted("folder")) private, so sizes are too low. "
-                    + "Full Disk Access lets GGEZ Disk measure them.",
+                    + "Full Disk Access lets GGEZ System measure them.",
                 onDismiss: { session.hidesUnreadableNotice = true }
             ) {
                 Button("Give Access…") { model.showsAccessGuide = true }

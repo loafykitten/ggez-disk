@@ -1,13 +1,21 @@
 import SwiftUI
 
 @main
-struct GGEZDiskApp: App {
+struct GGEZSystemApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @State private var model = AppModel()
 
+    init() {
+        // Otherwise macOS takes the value of a launch option for a file to open, and shows no window.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": "NO"])
+    }
+
     var body: some Scene {
-        Window("GGEZ Disk", id: "main") {
-            ContentView().environment(model).onAppear { delegate.basket = model.basket }
+        Window("GGEZ System", id: "main") {
+            ContentView().environment(model).onAppear {
+                delegate.basket = model.basket
+                delegate.system = model.system
+            }
         }
         .defaultSize(width: 1180, height: 760)
         .commands { AppCommands(model: model) }
@@ -17,18 +25,34 @@ struct GGEZDiskApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Set by the app, so quitting can wait for a move or delete to reach a safe point.
     var basket: Basket?
+    var system: SystemModel?
+
+    func applicationWillTerminate(_: Notification) {
+        system?.helper.disconnect()
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let basket, basket.isBusy else { return .terminateNow }
+        let isMoving = basket?.isBusy == true, isReading = system?.archives.work != nil
+        let isRecording = system.map { $0.recorder.phase != .idle } == true
+        guard isMoving || isReading || isRecording else { return .terminateNow }
         let alert = NSAlert()
-        alert.messageText = "GGEZ Disk is still working"
-        alert.informativeText = "It can stop safely and quit. Finished items stay finished, and anything half-done is undone."
-        alert.addButton(withTitle: "Keep Working")
+        alert.messageText = isMoving || isReading ? "GGEZ System is still working" : "A recording is still running"
+        var texts: [String] = []
+        if isMoving {
+            texts.append("It can stop safely and quit. Finished items stay finished, and anything half-done is undone.")
+        }
+        if isReading {
+            texts.append("The archive isn't read to the end. What was remembered or found earlier stays as it is.")
+        }
+        if isRecording { texts.append("What was recorded so far is lost.") }
+        alert.informativeText = texts.joined(separator: "\n\n")
+        alert.addButton(withTitle: isMoving || isReading ? "Keep Working" : "Keep Recording")
         alert.addButton(withTitle: "Stop and Quit")
         guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        basket.cancel()
+        basket?.cancel()
+        system?.archives.cancel()
         Task {
-            while basket.isBusy {
+            while basket?.isBusy == true || system?.archives.work != nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             sender.reply(toApplicationShouldTerminate: true)
@@ -45,6 +69,9 @@ struct AppCommands: Commands {
     let model: AppModel
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Helper…") { model.system.helper.isSheetShown = true }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Scan a Folder…") { model.chooseFolder() }.keyboardShortcut("o")
         }
@@ -67,6 +94,12 @@ struct AppCommands: Commands {
                 .keyboardShortcut("]").disabled(session?.isBrowsing != true || session?.forwardStack.isEmpty != false)
             Button("Enclosing Folder") { session?.goUp() }
                 .keyboardShortcut(.upArrow).disabled(session?.isBrowsing != true || session?.canGoUp != true)
+        }
+        CommandMenu("Tools") {
+            ForEach(Array(Tool.allCases.enumerated()), id: \.element) { index, tool in
+                Button(tool.title) { model.destination = .tool(tool) }
+                    .keyboardShortcut(KeyEquivalent(Character(String((index + 1) % 10))))
+            }
         }
         CommandMenu("Scan") {
             let session = model.selection.map { model.session(for: $0) }

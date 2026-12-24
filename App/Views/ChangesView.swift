@@ -6,8 +6,23 @@ import SwiftUI
 struct ChangesView: View {
     let session: ScanSession
     let tree: FileTree
+    @State private var showsOverTime = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            if session.phase == .finished(.complete), !session.changes.isUnrecognizable {
+                Picker("Compare", selection: $showsOverTime) {
+                    Text("Since One Scan").tag(false)
+                    Text("Over Time").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 10)
+                .onChange(of: showsOverTime) { session.selection = [] }
+            }
+            if showsOverTime { GrowthView(session: session, tree: tree) } else { comparison }
+        }
+    }
+
+    @ViewBuilder private var comparison: some View {
         let changes = session.changes
         if session.phase != .finished(.complete) {
             message(
@@ -35,19 +50,19 @@ struct ChangesView: View {
             message(
                 "This drive can't be compared",
                 "questionmark.circle",
-                "It has no ID to recognise it by, so GGEZ Disk couldn't be sure it's the same drive next time."
+                "It has no ID to recognise it by, so GGEZ System couldn't be sure it's the same drive next time."
             )
         } else if changes.couldNotSave {
             message(
                 "Couldn't remember this scan",
                 "exclamationmark.triangle",
-                "GGEZ Disk couldn't save its sizes, so there will be nothing to compare with next time."
+                "GGEZ System couldn't save its sizes, so there will be nothing to compare with next time."
             )
         } else {
             message(
                 "This is the first scan",
                 "clock.arrow.circlepath",
-                "GGEZ Disk remembers its sizes on this Mac. Scan again in a few days to see what grew."
+                "GGEZ System remembers its sizes on this Mac. Scan again in a few days to see what grew."
             )
         }
     }
@@ -150,7 +165,10 @@ private struct ChangeRow: View {
     var body: some View {
         let change = row.change
         HStack(spacing: 10) {
-            icon.resizable().frame(width: 26, height: 26)
+            ItemIconView(
+                node: node, tree: tree, fallbackName: change.path.last ?? "", fallbackIsFolder: change.isFolder,
+                size: 26
+            )
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(change.path.last?.replacing(":", with: "/") ?? "").lineLimit(1).truncationMode(.middle)
@@ -191,11 +209,6 @@ private struct ChangeRow: View {
               snapshot.isCurrent(node, from: scan)
         else { return nil }
         return node
-    }
-
-    private var icon: Image {
-        if let node { return Image(nsImage: ItemIcon.image(for: node, in: tree)) }
-        return Image(nsImage: ItemIcon.generic(named: row.change.path.last ?? "", isFolder: row.change.isFolder))
     }
 
     private var location: String {

@@ -2,16 +2,29 @@ import AppKit
 import DiskKit
 import Observation
 
+/// What the sidebar can show.
+enum Destination: Hashable {
+    case disk(ScanTarget)
+    case tool(Tool)
+}
+
 @Observable
 final class AppModel {
     private(set) var volumes: [Volume] = []
     private(set) var folders: [ScanTarget] = []
     private(set) var sessions: [ScanTarget: ScanSession] = [:]
     private(set) var access = FileAccess.unknown
-    var selection: ScanTarget?
+    var destination: Destination?
+    let system = SystemModel()
     let trashReminder = TrashReminder()
     @ObservationIgnored private(set) lazy var basket = Basket(model: self)
     var showsAccessGuide = false
+
+    /// The drive or folder on screen. Nil while a tool is.
+    var selection: ScanTarget? {
+        get { if case let .disk(target) = destination { target } else { nil } }
+        set { destination = newValue.map(Destination.disk) }
+    }
 
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
@@ -24,17 +37,31 @@ final class AppModel {
         {
             showsAccessGuide = true
         }
+        if let tool = LaunchOptions.current.tool {
+            destination = .tool(tool)
+        }
         Task {
+            async let helperCheck: Void = system.helper.refresh()
+            async let interruptedCheck: Void = basket.checkInterrupted()
             await refreshVolumes()
-            await basket.checkInterrupted()
-            if let path = LaunchOptions.current.scanPath {
+            if let tool = LaunchOptions.current.tool {
+                if tool == .recorder, let seconds = LaunchOptions.current.recordingSeconds {
+                    await helperCheck
+                    await system.recorder.start()
+                    let mine = system.recorder.started
+                    try? await Task.sleep(for: .seconds(seconds))
+                    // Someone may have stopped it and started another one meanwhile.
+                    if system.recorder.started == mine { await system.recorder.stop() }
+                }
+            } else if let path = LaunchOptions.current.scanPath {
                 let target = volumes.contains { $0.mountPath == path } ? ScanTarget.volume(path) : .folder(path)
                 if case .folder = target { addFolder(path) }
                 selection = target
                 session(for: target).startScan()
-            } else if selection == nil {
+            } else if destination == nil {
                 selection = volumes.first.map { .volume($0.mountPath) }
             }
+            _ = await (helperCheck, interruptedCheck)
         }
     }
 
@@ -190,6 +217,7 @@ final class AppModel {
                 self.refreshAccess()
                 self.trashReminder.refresh()
                 Task {
+                    await self.system.helper.refresh()
                     await self.refreshVolumes()
                     await self.basket.checkInterrupted()
                 }

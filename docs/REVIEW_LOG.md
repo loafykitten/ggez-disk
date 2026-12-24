@@ -127,3 +127,128 @@ Compared with the previous version on 120 random trees (2.1 million values: tota
 **Bug fixed along the way.** Swift reads "/" and a following accent as one character, so a name starting with a combining mark could slip past a protected folder (`/usr/◌́x`). Paths are now compared byte by byte.
 
 One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can briefly offer something that a drive was mounted into a moment ago (the operation refuses it), a removed item no longer knows its counted copy (never shown), equal sizes in the live preview are now ordered by name, and an app's changed icon shows after the next scan. The app's views were built and reviewed but not operated with Computer Use.
+
+## GGEZ System: ten tools and the helper
+
+### Visual review (Computer Use and Claude, made-up data)
+
+| Finding | Fix |
+|---|---|
+| Every tool page was pushed up out of the window | Header text no longer asks for its full height at zero width |
+| Names beside tags shrank to one letter per line, then to "…" | Texts get their room first |
+| Orange tag unreadable on a selected row | White on selected rows |
+| Divider in Apps jumped when something was selected | Fixed width |
+| Permissions controls cramped at 900 × 600 | Own row |
+| Chart values didn't follow the pointer | Explicit hover tracking, as in the sunburst. Not confirmed by the test: Computer Use can't move the pointer without clicking |
+
+### Astra, first round (`ee0b54c`), 16 + 25 findings
+
+| Area | Finding | Outcome |
+|---|---|---|
+| **Helper** | A quotation mark followed by an accent slipped through the escaping of the root install script | **Fixed.** The path travels encoded, the script is plain ASCII, escaping works on bytes |
+| | Deleting a snapshot by date deletes it on every drive | **Fixed.** By ID, on the startup drive only |
+| | An old, debuggable copy of the app has the same name and team | **Fixed.** The helper refuses programs with that right |
+| | Links on the way to a folder were followed as root | **Fixed** |
+| | A recording could start after the app was gone; too many folders were cut off silently; failed switches reported success | **Fixed** |
+| **Actions** | Another drive could be mounted in the same place before ejecting | **Fixed.** Checked by the connection's number, ejected by device |
+| | Demo mode could eject a real drive when combined with a test folder | **Fixed.** Demo mode allows nothing |
+| | "Quit" could end a helper process while naming the app | **Fixed.** The app is asked, or the program is named |
+| | Two startup files with one name | **Fixed.** Can't be switched |
+| | Quitting lost recordings and archive checks without a word | **Fixed.** Asks first, and waits |
+| | The old app was moved away before the new one was checked | **Fixed** |
+| **Archives** | Names starting with an accent collided, so a deleted file counted as intact | **Fixed.** Names are compared as bytes |
+| | A half-finished renewal kept old facts with new checksums | **Fixed.** New file, then switch over |
+| | Added files weren't mentioned; stopping erased earlier findings; network folders weren't found again | **Fixed** |
+| **Numbers** | Growth out of folders that were unreadable once; renamed files counted as new; bursts after a missed sample | **Fixed** |
+| **Honesty** | "Nothing" shown when nothing could be looked at (helper, Time Machine, snapshots) | **Fixed.** Says what it couldn't see |
+| **App** | Input ignored while loading, results out of order, endless spinner in Apps, repeated IDs in Permissions | **Fixed** |
+| | "Far-reaching" counts denied permissions | **Rejected** for the badge, which leaves them out. The sorting did count them, which is fixed |
+| | Icons are looked up on the main thread | **Left for the performance sweep** |
+
+### Astra, re-check (`eab9784`): 14 findings, most of them gaps in the fixes above
+
+| Finding | Outcome |
+|---|---|
+| Two startup files with one label in the same folder were merged before anyone could notice | **Fixed.** Both are shown, neither can be switched, and the helper refuses too |
+| Root measured by path after checking the path | **Fixed.** Every folder is opened from the one above it |
+| Checksums saved by the first version could still hide a missing file | **Fixed.** Ambiguous ones aren't trusted |
+| A failure after publishing removed the new checksums | **Fixed.** Publishing is the last step |
+| Of an app that's open twice, the wrong copy could be asked to quit | **Fixed.** Only the copy that owns the process, or none |
+| "Not loaded" and "launchd didn't answer" were the same | **Fixed** |
+| Partly read folders looked like growth; files made just before a recording, and equal file numbers on two drives, counted as new | **Fixed** |
+| Slow reloads brought back forgotten archives and deleted snapshots; ejecting results could land on another drive | **Fixed** |
+| Quitting while a recording was being put together | **Fixed.** Asks first |
+| A timed-out tool's number could belong to another program by then | **Fixed.** Tools are started and collected by our own code |
+| Malformed Time Machine answers taken for "not set up" | **Fixed** |
+| Over Time offers a folder that was made again in the same place | **Rejected.** A cache that keeps being made again is what the list is for, and the Basket acts on the item that's there now, by its ID |
+| A device number could be reused between checking and ejecting | **Accepted.** The gap is a few milliseconds, `diskutil` has no way to close it, and ejecting loses nothing |
+
+### Astra, second re-check (`a1089cb`): 4 blockers and 4 leftovers
+
+| Finding | Outcome |
+|---|---|
+| If the app on screen was gone and another copy open, that one was asked to quit | **Fixed.** The process must still be the same one, and an app is only asked if it's an ancestor of it |
+| A changed ID made up removed startup items after an update | **Fixed.** Older inventories are brought up to date when read |
+| A drive that couldn't be looked at was reported as not in use | **Fixed.** Has its own answer |
+| Odd Time Machine notes became "no backup has finished" | **Fixed.** Has its own answer |
+| A creation date without fractions counted as new, folders deeper than 200 levels were cut short, a lost exit status counted as success, a drive replaced in the same place kept the old list | **Fixed** |
+| Recorder tells drives apart by their name | **Accepted.** Two drives with one name in one recording are rare, and a file would be counted as new at worst |
+
+### Astra, third re-check (`eb152f0`): 3 blockers and 3 leftovers
+
+| Finding | Outcome |
+|---|---|
+| A reply gained a field, but the helper's version stayed the same, so an older helper would have been ignored without a word | **Fixed.** Version 3; the app offers the update |
+| Missing or odd Time Machine notes were read as "none yet" or "needs access" | **Fixed.** Four separate answers, among them "not clear" |
+| Related files that couldn't be measured completely had exact sizes | **Fixed.** "At least" |
+| Another drive in the same place showed the old list for a moment; depth limit ignored a low limit on open files | **Fixed** |
+| On drives that only know whole seconds, a file made in the second before a recording counts as new | **Accepted.** They can't tell |
+
+### Astra, fourth re-check (`9c7726e`): 2 blockers and 2 leftovers
+
+| Finding | Outcome |
+|---|---|
+| Any failure to read Time Machine's notes was blamed on missing access | **Fixed.** Only a refusal is |
+| With two backup drives and one that isn't understood, the other's old date counted as "out of date" | **Fixed.** Says which part is known, and gives no verdict |
+| "Ejected" vanished at once; a failed eject with another drive in its place kept loading | **Fixed** |
+
+### Astra, fifth re-check (`558bed0`): **green light**
+
+One small leftover, that "ejected" could still vanish if macOS was slow to drop the drive from its list. **Fixed.**
+
+## Performance sweep by Gemini Neon (`2eba01e` to `b19519c`)
+
+| Area | Before | After |
+|---|---|---|
+| Used space of 30 saved scans, for What Changed | 1,376 ms | 1 ms |
+| Growth over 30 scans of 100,000 items | 474 ms | 75 ms |
+| Checksums of 384 MB on an SSD | 211 ms | 61 ms |
+| `fs_usage` lines, 200,000 | 147 ms | 37 ms |
+| Related files for 50 apps | 520 ms | 17 ms |
+| Apple's background list, 1,000 entries | 945 ms | 17 ms |
+| Crash reports, 1,000 | 172 ms | 28 ms |
+| Startup items | 132 ms | 28 ms |
+| Icons and file checks while drawing | main thread | background |
+
+Claude's check before merging: folder sizes are identical to the old code for 53 folders with 511,760 items on APFS, HFS+ and exFAT. Three fixes: a damaged record from the file system now counts as unreadable instead of ending the batch, icons never show the previous row's app, and related files found before a refresh aren't shown after it.
+
+### Astra on the sweep (`6d69201`): 4 regressions and 2 leftovers
+
+| Finding | Outcome |
+|---|---|
+| A damaged note about used space could crash What Changed | **Fixed.** Impossible values are read from the scan again, and the subtraction is checked |
+| Startup items inside an app whose Info.plist can't be read looked removed | **Fixed.** Both pages look for apps in the same way |
+| The index of library folders could come back after a refresh | **Fixed** |
+| What Changed opened at launch missed disk space, because drives weren't known yet | **Fixed.** It looks again when drives turn up |
+| Two writers could note the wrong size for a scan | **Fixed.** Only reading makes notes, and only if the file stayed the same |
+| Trace lines with a signed number like `B=0x+1` count as zero instead of one | **Accepted.** `fs_usage` doesn't print those |
+
+### Astra, re-check of the sweep (`de8be48`): 2 findings and 1 leftover
+
+| Finding | Outcome |
+|---|---|
+| A damaged but believable note about used space still looked like growth | **Fixed.** Every note carries a checksum |
+| Two looks at once could save the older list of apps last | **Fixed.** Looking and saving are one step, one at a time |
+| A damaged scan could still crash while its size was written out | **Fixed** |
+
+### Astra, last check (`368b43d`): **green light**

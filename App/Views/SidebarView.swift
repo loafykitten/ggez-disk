@@ -6,11 +6,11 @@ struct SidebarView: View {
 
     var body: some View {
         @Bindable var model = model
-        List(selection: $model.selection) {
+        List(selection: $model.destination) {
             Section("Drives") {
                 ForEach(model.volumes) { volume in
                     DriveRow(volume: volume, session: model.sessions[.volume(volume.mountPath)])
-                        .tag(ScanTarget.volume(volume.mountPath))
+                        .tag(Destination.disk(.volume(volume.mountPath)))
                 }
                 ForEach(model.disconnected) { target in
                     Label {
@@ -22,13 +22,13 @@ struct SidebarView: View {
                         Image(systemName: "externaldrive.badge.xmark")
                     }
                     .foregroundStyle(.secondary)
-                    .tag(target)
+                    .tag(Destination.disk(target))
                 }
             }
             Section("Folders") {
                 ForEach(model.folders) { target in
                     FolderRow(target: target, session: model.sessions[target])
-                        .tag(target)
+                        .tag(Destination.disk(target))
                         .contextMenu {
                             Button("Remove from Sidebar") { model.forgetFolder(target) }
                         }
@@ -40,6 +40,14 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+            }
+            Section("Tools") {
+                ForEach(Tool.allCases) { tool in
+                    Label(tool.title, systemImage: tool.symbol)
+                        .badge(tool == .recorder && model.system.recorder.isRecording ? Text("●") : nil)
+                        .tag(Destination.tool(tool))
+                        .help(tool.question)
+                }
             }
         }
         .listStyle(.sidebar)
