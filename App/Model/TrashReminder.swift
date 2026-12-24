@@ -13,13 +13,27 @@ final class TrashReminder {
         /// The drive it's on, which may be unplugged and come back later.
         var mount: String
         var drive: String?
+        /// As shown in the lists.
+        var size: Int64
+    }
+
+    private nonisolated enum Certainty: Codable {
+        case exact, atLeast, upTo
     }
 
     /// Things trashed together. What they free is only known for all of them together.
-    private struct Batch: Codable, Equatable {
+    private nonisolated struct Batch: Codable, Equatable {
         var items: [Item]
         var freed: Int64
-        var isAtLeast: Bool
+        var certainty: Certainty
+
+        /// Without some of its items, only a limit is known for the rest.
+        mutating func keep(_ left: [Item]) {
+            guard left.count < items.count else { return }
+            items = left
+            freed = min(freed, left.reduce(0) { $0 + $1.size })
+            certainty = .upTo
+        }
     }
 
     private static let key = "trashedBatches"
@@ -46,25 +60,33 @@ final class TrashReminder {
         guard freed >= 1_000_000 else {
             return "\(count.counted("item")) from GGEZ Disk \(count == 1 ? "is" : "are") in the Trash."
         }
-        let amount = batches.contains(where: \.isAtLeast) ? "At least \(freed.formattedSize)" : freed.formattedSize
+        let kinds = Set(batches.map(\.certainty))
+        let amount = switch (kinds.contains(.atLeast), kinds.contains(.upTo)) {
+        case (false, false): freed.formattedSize
+        case (true, false): "At least \(freed.formattedSize)"
+        case (false, true): "Up to \(freed.formattedSize)"
+        case (true, true): "About \(freed.formattedSize)"
+        }
         return "\(amount) is waiting in the Trash. Empty it to get the space back."
     }
 
-    func add(_ results: [OperationResult], freeing estimate: FreedEstimate) {
-        let paths = results.compactMap { result -> (String, UInt64)? in
+    func add(_ results: [OperationResult], freeing estimate: FreedEstimate, sizes: [String: Int64]) {
+        let paths = results.compactMap { result -> (String, FileItem)? in
             switch result.outcome {
-            case let .trashed(path), let .moved(_, path): (path, result.item.fileID)
+            case let .trashed(path), let .moved(_, path): (path, result.item)
             default: nil
             }
         }
         guard !paths.isEmpty else { return }
         let batch = Batch(
-            items: paths.map { path, fileID in
+            items: paths.map { path, file in
                 let drive = Self.drive(of: path)
-                return Item(path: path, fileID: fileID, mount: drive.mount, drive: drive.id)
+                return Item(
+                    path: path, fileID: file.fileID, mount: drive.mount, drive: drive.id, size: sizes[file.path] ?? 0
+                )
             },
             freed: estimate.isApproximate ? estimate.atMost : estimate.atLeast,
-            isAtLeast: !estimate.isPrecise && !estimate.isApproximate
+            certainty: estimate.isApproximate ? .upTo : estimate.isPrecise ? .exact : .atLeast
         )
         batches.append(batch)
         save()
@@ -85,7 +107,7 @@ final class TrashReminder {
             let left = await Task.detached {
                 current.compactMap { batch -> Batch? in
                     var batch = batch
-                    batch.items.removeAll(where: Self.isGone)
+                    batch.keep(batch.items.filter { !Self.isGone($0) })
                     return batch.items.isEmpty ? nil : batch
                 }
             }.value

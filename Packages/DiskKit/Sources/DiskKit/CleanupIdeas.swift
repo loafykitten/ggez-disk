@@ -204,6 +204,8 @@ private struct IdeaFinder {
         case let .homeItems(items):
             return homes.flatMap { home in items.compactMap { tree.node(at: home + "/" + $0) } }
         case let .folder(name, companion):
+            // Scanning a folder inside an app or library shows nothing that marks it as one.
+            if isRootManaged { return [] }
             let managed = managedFolders()
             return matching(isExcluded: { managed.contains($0) || tree.isPackage($0) }) { node in
                 tree.isDirectory(node) && hasName(node, name) && tree.parent(node).map { parent in
@@ -240,9 +242,18 @@ private struct IdeaFinder {
 
     /// Apps and libraries contain project-like folders that they need to work.
     private func managedFolders() -> Set<NodeID> {
-        let places = ["/Applications", "/Library", "/opt", "/usr", "/private"]
-        return Set(places.compactMap { tree.node(atFinderPath: $0, mapper: mapper) }
+        Set(Self.managedPlaces.compactMap { tree.node(atFinderPath: $0, mapper: mapper) }
             + homes.compactMap { tree.node(at: $0 + "/Library") })
+    }
+
+    private static let managedPlaces = ["/Applications", "/Library", "/System", "/opt", "/usr", "/private"]
+
+    private var isRootManaged: Bool {
+        let root = mapper.finderPath(tree.rootPath)
+        let parts = root.split(separator: "/")
+        return Self.managedPlaces.contains { root == $0 || root.hasPrefix($0 + "/") }
+            || (parts.count > 2 && parts[0] == "Users" && parts[2] == "Library")
+            || parts.contains { $0.lowercased().hasSuffix(".app") }
     }
 
     private func hasName(_ node: NodeID, _ name: String) -> Bool {

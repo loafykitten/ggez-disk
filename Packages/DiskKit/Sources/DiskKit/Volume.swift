@@ -124,8 +124,17 @@ public struct Volume: Identifiable, Hashable, Sendable {
         return FileSystemID(first: info.f_fsid.val.0, second: info.f_fsid.val.1)
     }
 
-    public static func capacityAndAvailable(at path: String) -> (capacity: Int64, available: Int64)? {
-        space(at: path).map { ($0.size, $0.available) }
+    /// Names the pool of free space a folder draws from. APFS volumes on one drive share theirs.
+    public static func spacePool(at path: String) -> String? {
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return nil }
+        func text(_ bytes: UnsafeRawBufferPointer) -> String {
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        let device = withUnsafeBytes(of: info.f_mntfromname, text)
+        guard withUnsafeBytes(of: info.f_fstypename, text) == "apfs" else { return device }
+        // "/dev/disk3s1" and "/dev/disk3s3s1" are both on "/dev/disk3".
+        return device.firstMatch(of: /^\/dev\/disk[0-9]+/).map { String($0.output) } ?? device
     }
 
     /// Free space right now, for measuring what an operation really gave back.

@@ -79,6 +79,8 @@ final class Basket {
     }
 
     private(set) var items: [Item] = []
+    /// Goes up when the user empties the Basket, so additions still being checked are dropped too.
+    @ObservationIgnored private var emptyCount = 0
     private(set) var estimate = FreedEstimate()
     private(set) var work: Work?
     private(set) var progress = OperationProgress()
@@ -121,7 +123,7 @@ final class Basket {
     func add(_ nodes: [NodeID], from session: ScanSession) {
         guard !isBusy, let snapshot = session.snapshot else { return }
         refusalNotice = nil
-        let policy = policy, target = session.target, existing = items
+        let policy = policy, target = session.target, existing = items, emptied = emptyCount
         let isWholeDrive = if case .volume = target { true } else { false }
         Task {
             // The safety check asks the file system, which can be slow, so it can't run here.
@@ -130,6 +132,7 @@ final class Basket {
                     nodes, from: snapshot, target: target, isWholeDrive: isWholeDrive, into: existing, policy: policy
                 )
             }
+            guard emptied == emptyCount, model?.sessions[target] === session else { return }
             // Something else changed the Basket or the results meanwhile. Rare enough to just retry.
             guard self.items == existing, session.snapshot === snapshot else {
                 if session.snapshot?.scan == snapshot.scan { add(nodes, from: session) }
@@ -207,6 +210,7 @@ final class Basket {
     func empty() {
         guard !isBusy else { return }
         items = []
+        emptyCount += 1
         updateEstimate()
     }
 
@@ -225,39 +229,17 @@ final class Basket {
     private func updateEstimate() {
         estimateTask?.cancel()
         if items.isEmpty { isExpanded = false }
-        let selection = estimateInput(items)
+        let selections = selections(of: items)
         estimateTask = Task {
-            let result = await inBackground { _ in Self.estimate(selection) }
+            let result = await inBackground { _ in FreedEstimate(removing: selections) }
             if !Task.isCancelled { estimate = result }
         }
     }
 
-    private nonisolated struct Selection {
-        var snapshot: TreeSnapshot
-        var nodes: [NodeID]
-    }
-
-    private func estimateInput(_ items: [Item]) -> [Selection] {
+    private func selections(of items: [Item]) -> [FreedEstimate.Selection] {
         Dictionary(grouping: items, by: \.target).compactMap { target, items in
             guard let snapshot = model?.sessions[target]?.snapshot else { return nil }
-            return Selection(snapshot: snapshot, nodes: items.filter { $0.scan == snapshot.scan }.map(\.node))
-        }
-    }
-
-    private nonisolated static func estimate(_ selections: [Selection]) -> FreedEstimate {
-        let scansPerDrive = Dictionary(grouping: selections) { $0.snapshot.tree.fileSystem }
-        return selections.reduce(into: FreedEstimate()) { sum, selection in
-            let next = selection.snapshot.tree.estimateFreed(removing: selection.nodes)
-            sum.atLeast += next.atLeast
-            sum.atMost += next.atMost
-            sum.itemCount += next.itemCount
-            sum.shownSize += next.shownSize
-            sum.hasOutsideLinks = sum.hasOutsideLinks || next.hasOutsideLinks
-            sum.sharesStorage = sum.sharesStorage || next.sharesStorage
-            sum.isApproximate = sum.isApproximate || next.isApproximate
-            sum.hasUnreadable = sum.hasUnreadable || next.hasUnreadable
-            // The other copies may have been collected from another scan of the same drive.
-            if (scansPerDrive[selection.snapshot.tree.fileSystem]?.count ?? 0) > 1 { sum.atMost += next.heldElsewhere }
+            return .init(tree: snapshot.tree, nodes: items.filter { $0.scan == snapshot.scan }.map(\.node))
         }
     }
 
@@ -291,11 +273,11 @@ final class Basket {
             // When everything worked, the reminder banner already says so.
             if count < results.count {
                 show(
-                    results,
-                    success: "Moved \(count.counted("item")) to the Trash",
+                    results, success: "Moved \(count.counted("item")) to the Trash",
                     detail: "Empty the Trash to get the space back."
                 )
             }
+            endWork()
         }
     }
 
@@ -309,9 +291,11 @@ final class Basket {
         }
         guard !trashed.isEmpty else { return }
         let paths = Set(trashed.map(\.item.path))
-        let selection = estimateInput(chosen.filter { paths.contains($0.file.path) })
-        let estimate = await inBackground { _ in Self.estimate(selection) }
-        model?.trashReminder.add(trashed, freeing: estimate)
+        let chosen = chosen.filter { paths.contains($0.file.path) }
+        let selections = selections(of: chosen)
+        let estimate = await inBackground { _ in FreedEstimate(removing: selections) }
+        let sizes = Dictionary(chosen.map { ($0.file.path, $0.size) }, uniquingKeysWith: { first, _ in first })
+        model?.trashReminder.add(trashed, freeing: estimate, sizes: sizes)
     }
 
     func prepareDeletion() {
@@ -349,6 +333,7 @@ final class Basket {
             case nil: ""
             }
             show(results + plan.problems, success: "Deleted \(count.counted("item"))", detail: detail)
+            endWork()
         }
     }
 
@@ -421,34 +406,35 @@ final class Basket {
                 success: "Moved \((copied + renamed).counted("item"))",
                 detail: detail.joined(separator: " ")
             )
+            endWork()
         }
     }
 
     /// Brings every scan up to date. The Basket stays busy until that's done, so quitting waits.
     private func finish(_ results: [OperationResult], released: Bool) async {
         let gone = results.filter(\.isGone).map(\.item)
-        // Partly deleted or stuck aside: only reading the folder again tells what's left.
-        let uncertain = results.compactMap { result -> FileItem? in
-            switch result.outcome {
-            case .failed(.partlyDeleted), .failed(.leftAside): result.item
-            default: nil
-            }
-        }
-        let paths = Set(gone.map(\.path))
+        // Stuck aside: no longer where it was. Partly deleted: only reading it again tells what's left.
+        let stuck = results.filter { if case .failed(.leftAside) = $0.outcome { true } else { false } }.map(\.item)
+        let partial = results.filter { if case .failed(.partlyDeleted) = $0.outcome { true } else { false } }
+            .map(\.item)
+        let paths = Set((gone + stuck).map(\.path))
         for session in model?.sessions.values.map(\.self) ?? [] {
             await session.remove(gone, released: released)
-            for item in uncertain {
-                if let tree = session.tree, let node = tree.node(for: item), let parent = tree.parent(node) {
-                    await session.rescanFolder(parent)
-                }
+            await session.remove(stuck, released: false)
+            for item in partial {
+                if let node = session.tree?.node(for: item) { await session.rescanFolder(node) }
             }
         }
         items.removeAll { paths.contains($0.file.path) }
         await model?.refreshVolumes()
         await checkInterrupted()
+        updateEstimate()
+    }
+
+    /// The last step of every operation. Until then nothing else can start, and quitting waits.
+    private func endWork() {
         operations = nil
         work = nil
-        updateEstimate()
     }
 
     private func show(_ results: [OperationResult], success: String, detail: String) {
@@ -540,11 +526,12 @@ private nonisolated struct FreeSpace {
     private var pools: [(folder: String, available: Int64)] = []
 
     init(folders: Set<String>) {
-        var seen: Set<[Int64]> = []
+        var seen: Set<String> = []
         for folder in folders.sorted() {
-            guard let space = Volume.capacityAndAvailable(at: folder) else { continue }
-            // Volumes that share one drive report the same numbers. Count that space once.
-            if seen.insert([space.capacity, space.available]).inserted { pools.append((folder, space.available)) }
+            guard let pool = Volume.spacePool(at: folder), let available = Volume.availableSpace(at: folder),
+                  seen.insert(pool).inserted
+            else { continue }
+            pools.append((folder, available))
         }
     }
 

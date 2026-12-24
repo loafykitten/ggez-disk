@@ -16,15 +16,116 @@ public struct FreedEstimate: Sendable, Equatable {
     /// Some private sizes are unknown. They count as 0 in `atLeast`, so show "about `atMost`" instead.
     public var isApproximate = false
     public var hasUnreadable = false
-    /// Shared data counted as staying in use because not all of its copies are in this tree's
-    /// selection. When copies are selected in another scan of the same drive, it may come back.
-    public var heldElsewhere: Int64 = 0
 
     public init() {}
 
     /// One number is honest when both ends are within 1% (or 64 KB) of each other.
     public var isPrecise: Bool {
         !isApproximate && atMost - atLeast <= max(atMost / 100, 64000)
+    }
+
+    /// Items chosen in one scan.
+    public struct Selection: Sendable {
+        public var tree: FileTree
+        public var nodes: [NodeID]
+
+        public init(tree: FileTree, nodes: [NodeID]) {
+            self.tree = tree
+            self.nodes = nodes
+        }
+    }
+
+    /// The estimate for everything together. Copies of the same data chosen in different scans of
+    /// one drive are recognised as such.
+    public init(removing selections: [Selection]) {
+        var counter = FreedCounter()
+        for selection in selections {
+            counter.add(selection)
+        }
+        self = counter.finish()
+    }
+}
+
+private struct FreedCounter {
+    private struct Key: Hashable {
+        var drive: FileSystemID
+        var id: UInt64
+    }
+
+    private struct File {
+        var allocated: Int64
+        /// Nil when the file system doesn't say.
+        var privateSize: Int64?
+        var mayShare: Bool
+        var cloneID: UInt64
+        var cloneCount: UInt32
+    }
+
+    private var result = FreedEstimate()
+    private var links: [Key: (file: File, found: UInt32, total: UInt32)] = [:]
+    private var clones: [Key: (found: UInt32, total: UInt32, largest: Int64, privateSize: Int64)] = [:]
+
+    mutating func add(_ selection: FreedEstimate.Selection) {
+        let tree = selection.tree
+        for node in tree.withoutNested(selection.nodes) {
+            result.shownSize += tree.size(node)
+            tree.forEachItem(in: node) { item in
+                let index = Int(item)
+                result.itemCount += 1
+                if tree.flags[index].contains(.unreadable) { result.hasUnreadable = true }
+                guard tree.kinds[index] != .directory, tree.kinds[index] != .synthetic else { return }
+                let info = tree.sharedStorage(item)
+                let file = File(
+                    allocated: tree.allocatedSizes[index],
+                    privateSize: tree.flags[index].contains(.hasPrivateSize) ? tree.privateSizes[index] : nil,
+                    mayShare: tree.flags[index].contains(.mayShareBlocks),
+                    cloneID: tree.cloneIDs[index], cloneCount: info?.cloneCount ?? 0
+                )
+                guard let info, info.linkCount > 1 else { return count(file, on: tree.fileSystem) }
+                let key = Key(drive: tree.fileSystem, id: tree.fileIDs[index])
+                var link = links[key] ?? (file, 0, 0)
+                link.found += 1
+                link.total = max(link.total, info.linkCount) // The more recent scan may know of more.
+                links[key] = link
+            }
+        }
+    }
+
+    /// Counts a file that would really go, with all of its links.
+    private mutating func count(_ file: File, on drive: FileSystemID) {
+        if file.privateSize == nil, file.allocated > 0 { result.isApproximate = true }
+        let least = file.privateSize ?? 0
+        if file.cloneCount > 1, file.cloneID != 0 {
+            let key = Key(drive: drive, id: file.cloneID)
+            var family = clones[key] ?? (0, 0, 0, 0)
+            family.found += 1
+            family.total = max(family.total, file.cloneCount)
+            family.largest = max(family.largest, file.allocated)
+            family.privateSize += least
+            clones[key] = family
+            result.sharesStorage = true
+            return
+        }
+        if file.mayShare, least < file.allocated { result.sharesStorage = true }
+        result.atLeast += least
+        result.atMost += file.allocated
+    }
+
+    mutating func finish() -> FreedEstimate {
+        for (key, link) in links {
+            if link.found >= link.total {
+                count(link.file, on: key.drive)
+            } else if link.file.allocated > 0 {
+                result.hasOutsideLinks = true
+            }
+        }
+        for family in clones.values {
+            result.atLeast += family.privateSize
+            // With the whole family selected the shared blocks may come back once, unless a
+            // modified clone somewhere still uses them. macOS doesn't tell us which.
+            result.atMost += family.found >= family.total ? max(family.largest, family.privateSize) : family.privateSize
+        }
+        return result
     }
 }
 
@@ -46,60 +147,6 @@ public extension FileTree {
     }
 
     func estimateFreed(removing nodes: some Sequence<NodeID>) -> FreedEstimate {
-        var result = FreedEstimate()
-        var links: [UInt64: (node: NodeID, found: UInt32, total: UInt32)] = [:]
-        var clones: [UInt64: (found: UInt32, total: UInt32, largest: Int64, privateSize: Int64)] = [:]
-
-        /// Counts a file whose links are all known to be selected.
-        func count(_ node: NodeID) {
-            let index = Int(node)
-            let allocated = allocatedSizes[index]
-            let known = flags[index].contains(.hasPrivateSize)
-            if !known, allocated > 0 { result.isApproximate = true }
-            let least = known ? privateSizes[index] : 0
-            if let info = sharedStorage(node), info.cloneCount > 1, cloneIDs[index] != 0 {
-                var family = clones[cloneIDs[index]] ?? (0, info.cloneCount, 0, 0)
-                family.found += 1
-                family.largest = max(family.largest, allocated)
-                family.privateSize += least
-                clones[cloneIDs[index]] = family
-                result.sharesStorage = true
-                return
-            }
-            if flags[index].contains(.mayShareBlocks), least < allocated { result.sharesStorage = true }
-            result.atLeast += least
-            result.atMost += allocated
-        }
-
-        for node in withoutNested(nodes) {
-            result.shownSize += size(node)
-            forEachItem(in: node) { item in
-                let index = Int(item)
-                result.itemCount += 1
-                if flags[index].contains(.unreadable) { result.hasUnreadable = true }
-                guard kinds[index] != .directory, kinds[index] != .synthetic else { return }
-                if let info = sharedStorage(item), info.linkCount > 1 {
-                    links[fileIDs[index], default: (item, 0, info.linkCount)].found += 1
-                } else {
-                    count(item)
-                }
-            }
-        }
-        for link in links.values {
-            if link.found >= link.total {
-                count(link.node)
-            } else if allocatedSizes[Int(link.node)] > 0 {
-                result.hasOutsideLinks = true
-                result.heldElsewhere += allocatedSizes[Int(link.node)]
-            }
-        }
-        for family in clones.values {
-            result.atLeast += family.privateSize
-            // With the whole family selected the shared blocks may come back once, unless a
-            // modified clone somewhere still uses them. macOS doesn't tell us which.
-            if family.found < family.total { result.heldElsewhere += max(0, family.largest - family.privateSize) }
-            result.atMost += family.found >= family.total ? max(family.largest, family.privateSize) : family.privateSize
-        }
-        return result
+        FreedEstimate(removing: [.init(tree: self, nodes: Array(nodes))])
     }
 }

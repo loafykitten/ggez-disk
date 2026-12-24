@@ -81,7 +81,7 @@ struct LargestView: View {
 
     private var filters: some View {
         @Bindable var session = session
-        return HStack(spacing: 14) {
+        return HStack(spacing: 10) {
             Picker("Show", selection: $session.largestQuery.subject) {
                 ForEach(LargestQuery.Subject.allCases) { Text($0.rawValue).tag($0) }
             }
@@ -109,7 +109,7 @@ struct LargestView: View {
                 Text("Any time").tag(Age.any)
                 ForEach([Age.sixMonths, .oneYear, .twoYears], id: \.self) { Text($0.title).tag($0) }
             }
-            .labelsHidden().fixedSize()
+            .labelsHidden().frame(minWidth: 110, maxWidth: 200)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
     }

@@ -2,6 +2,7 @@ import DiskKit
 import FileOps
 import Foundation
 import Observation
+import Synchronization
 
 /// What the user asked to scan.
 nonisolated enum ScanTarget: Hashable, Identifiable {
@@ -33,6 +34,31 @@ final nonisolated class TreeSnapshot: Sendable {
     /// The ID is safe to use: it's from this scan and the item is still there.
     func isCurrent(_ node: NodeID, from scan: UUID) -> Bool {
         scan == self.scan && Int(node) < tree.count && !tree.isRemoved(node)
+    }
+}
+
+/// Items removed while a scan was reading. It may have seen them before they went, so its results
+/// must have them taken out again.
+private final nonisolated class RemovalLog: Sendable {
+    private let entries = Mutex<[(files: [FileItem], released: Bool)]>([])
+
+    var count: Int {
+        entries.withLock(\.count)
+    }
+
+    func add(_ files: [FileItem], released: Bool) {
+        entries.withLock { $0.append((files, released)) }
+    }
+
+    func clear() {
+        entries.withLock { $0 = [] }
+    }
+
+    func apply(to tree: inout FileTree) {
+        for entry in entries.withLock(\.self) {
+            let nodes = entry.files.compactMap { tree.node(for: $0) }
+            if !nodes.isEmpty { tree.remove(nodes, released: entry.released) }
+        }
     }
 }
 
@@ -126,6 +152,9 @@ final class ScanSession: Identifiable {
     @ObservationIgnored private var rescanner: DiskScanner?
     /// Identifies the latest scan, so a slow earlier one can't overwrite it.
     @ObservationIgnored private var scanID = UUID()
+    /// What to go back to if a new scan is cancelled before it starts.
+    @ObservationIgnored private var phaseBeforeScan = Phase.idle
+    @ObservationIgnored private let removals = RemovalLog()
     @ObservationIgnored private var contentsTask: Task<Void, Never>?
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var largestTask: Task<Void, Never>?
@@ -154,6 +183,8 @@ final class ScanSession: Identifiable {
         guard !isScanning, !isRescanning else { return }
         let volume = volume, path = target.path, id = UUID()
         scanID = id
+        phaseBeforeScan = phase
+        removals.clear()
         phase = .scanning
         progress = ScanProgress()
         elapsed = 0
@@ -199,19 +230,28 @@ final class ScanSession: Identifiable {
         }
         let result = await scanner.run()
         ticker.cancel()
-        let finished = await Task.detached { () -> (FileTree, Int) in
-            var tree = result.tree
-            if let volume, result.outcome == .complete { Self.account(volume, in: &tree) }
-            return (tree, tree.notableUnreadableCount)
-        }.value
-        guard scanID == id else { return }
+        let removals = removals
+        var finished: (tree: FileTree, unreadable: Int)
+        var applied: Int
+        repeat {
+            applied = removals.count
+            finished = await Task.detached { () -> (FileTree, Int) in
+                var tree = result.tree
+                removals.apply(to: &tree)
+                if let volume, result.outcome == .complete { Self.account(volume, in: &tree) }
+                return (tree, tree.notableUnreadableCount)
+            }.value
+        } while removals.count != applied && scanID == id
+        guard scanID == id else {
+            return
+        }
         self.scanner = nil
         progress = result.progress
-        unreadableCount = finished.1
+        unreadableCount = finished.unreadable
         hidesUnreadableNotice = false
         elapsed = Date.now.timeIntervalSince(started)
 
-        let tree = finished.0
+        let tree = finished.tree
         let oldPath = self.tree?.path(current)
         // Everything that refers to items by ID belongs to the old scan. Drop it in the same
         // step, before any view can look those IDs up in the new results.
@@ -243,7 +283,7 @@ final class ScanSession: Identifiable {
         } else if isScanning {
             // Still opening the drive. The scan is dropped as soon as that returns.
             scanID = UUID()
-            phase = snapshot == nil ? .idle : .finished(.complete)
+            phase = phaseBeforeScan
         }
     }
 
@@ -254,8 +294,11 @@ final class ScanSession: Identifiable {
     }
 
     func rescanFolder(_ node: NodeID) async {
-        guard let snapshot, !isScanning, !isRescanning, snapshot.isCurrent(node, from: snapshot.scan) else { return }
+        guard let snapshot, !isScanning, !isRescanning, node != FileTree.root,
+              snapshot.isCurrent(node, from: snapshot.scan)
+        else { return }
         isRescanning = true
+        removals.clear()
         defer {
             isRescanning = false
             rescanner = nil
@@ -269,10 +312,13 @@ final class ScanSession: Identifiable {
         rescanner = scanner
         let result = await scanner.run()
         guard result.outcome == .complete else { return }
+        let removals = removals
         let isDone = await changeTree { snapshot, tree in
             // Folder IDs survive changes within one scan, but not a whole new scan.
             guard snapshot.isCurrent(node, from: scan) else { return false }
-            return (try? tree.graft(result.tree, at: node)) != nil
+            guard (try? tree.graft(result.tree, at: node)) != nil else { return false }
+            removals.apply(to: &tree)
+            return true
         }
         guard isDone else {
             notice = "That folder was replaced since the scan. Scan again to see the changes."
@@ -284,7 +330,9 @@ final class ScanSession: Identifiable {
     /// Takes items out of the results after they were moved, trashed or deleted, whichever scan
     /// they were chosen in.
     func remove(_ files: [FileItem], released: Bool) async {
-        guard let tree, !files.isEmpty else { return }
+        guard !files.isEmpty else { return }
+        if isScanning || isRescanning { removals.add(files, released: released) }
+        guard let tree else { return }
         let root = PathMapper.system.finderPath(tree.rootPath)
         let isRootGone = files.contains { file in
             let path = PathMapper.system.finderPath(file.path)

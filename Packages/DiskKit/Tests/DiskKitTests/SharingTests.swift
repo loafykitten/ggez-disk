@@ -3,6 +3,26 @@ import Testing
 
 /// Hardlinks and clones when only part of the tree changes.
 struct SharingTests {
+    @Test func copiesChosenInDifferentScansAreRecognised() {
+        func scan(_ path: String, links: UInt32, id: UInt64 = 7) -> FileTree {
+            var tree = FileTree(rootPath: path, fileSystem: .init(first: 1))
+            tree.appendChildren([item("file", 100, id: id, links: links), item("other", 1, id: 8)], to: 0)
+            tree.refresh()
+            return tree
+        }
+        let a = scan("/a", links: 2), b = scan("/b", links: 2)
+        let both = FreedEstimate(removing: [.init(tree: a, nodes: [1]), .init(tree: b, nodes: [1])])
+        #expect(both.atLeast == 100 && both.atMost == 100 && !both.hasOutsideLinks)
+        // One link and an unrelated file: the other link still holds the data.
+        let one = FreedEstimate(removing: [.init(tree: a, nodes: [1]), .init(tree: b, nodes: [2])])
+        #expect(one.atMost == 1 && one.hasOutsideLinks)
+        // The same ID on another drive is another file.
+        var elsewhere = b
+        elsewhere.fileSystem = .init(first: 2)
+        let split = FreedEstimate(removing: [.init(tree: a, nodes: [1]), .init(tree: elsewhere, nodes: [1])])
+        #expect(split.atMost == 0)
+    }
+
     private func linkedTree() -> FileTree {
         FileTreeTests.linkedTree()
     }

@@ -76,3 +76,7 @@ Threat model: other programs changing files at a bad moment, crashes, power loss
 | **Timing** (6): overlapping scans, rescans that couldn't be cancelled, quitting before notes were saved, work continuing after being replaced, slow checks on the main thread | Scan identity checks, cancellable work, Basket busy until everything is saved, checks in the background |
 | **Largest** (4): age filter with unread folders, blocked items crowding out allowed ones, "Show all folders", sorting on the main thread | Fixed, with tests |
 | **Chart** (2): clicks during a zoom, selected files not visible in the list | Clicks wait for the zoom, the list opens the right folder and scrolls |
+
+## Follow-up on those fixes (`c2a0def`), 12 findings, all fixed
+
+Additions still being checked when a folder is forgotten or the Basket is emptied are dropped. Scans running while something is removed take it out of their results too. Cancelling a scan early restores the earlier state. The Basket stays busy until the destination is refreshed and the result shown. Shared storage is worked out across all scans at once. The Trash reminder says "up to" once only part of a batch is left. Free space is measured per APFS container. Cleanup offers nothing when the scanned folder is itself inside an app or library.

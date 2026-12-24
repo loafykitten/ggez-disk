@@ -242,6 +242,15 @@ struct CleanupTests {
         #expect(ideas(tree)["node-modules"] == ["/Users/me/Code/web/node_modules"])
     }
 
+    @Test(arguments: [
+        "/Applications/Chat.app/Contents/Resources", "/Users/me/Library/Application Support/Editor",
+        "/Users/me/X.app/Contents",
+    ])
+    func scanningInsideAnAppOffersNothingFromIt(root: String) {
+        let tree = tree(at: root, [("package.json", 1), ("node_modules/x", 50 * mega)])
+        #expect(ideas(tree)["node-modules"] == nil)
+    }
+
     @Test func simulatorsAreNeverOfferedElsewhere() {
         let tree = tree(at: "/System/Volumes/Data", [
             ("Users/me/Library/Developer/CoreSimulator/Devices/A/data/web/package.json", 1),
