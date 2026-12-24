@@ -150,7 +150,8 @@ nonisolated struct LiveSource: SystemSource {
         await inBackground { flag in
             AppInventory.related(to: app).map { item in
                 var item = item
-                item.size = FolderSize.measure(item.path) { flag.isSet }.allocated
+                let size = FolderSize.measure(item.path) { flag.isSet }
+                (item.size, item.isIncomplete) = (size.allocated, size.unreadable > 0)
                 return item
             }.sorted { $0.size > $1.size }
         }

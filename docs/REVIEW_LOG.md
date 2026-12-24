@@ -193,3 +193,13 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 | Odd Time Machine notes became "no backup has finished" | **Fixed.** Has its own answer |
 | A creation date without fractions counted as new, folders deeper than 200 levels were cut short, a lost exit status counted as success, a drive replaced in the same place kept the old list | **Fixed** |
 | Recorder tells drives apart by their name | **Accepted.** Two drives with one name in one recording are rare, and a file would be counted as new at worst |
+
+### Astra, third re-check (`eb152f0`): 3 blockers and 3 leftovers
+
+| Finding | Outcome |
+|---|---|
+| A reply gained a field, but the helper's version stayed the same, so an older helper would have been ignored without a word | **Fixed.** Version 3; the app offers the update |
+| Missing or odd Time Machine notes were read as "none yet" or "needs access" | **Fixed.** Four separate answers, among them "not clear" |
+| Related files that couldn't be measured completely had exact sizes | **Fixed.** "At least" |
+| Another drive in the same place showed the old list for a moment; depth limit ignored a low limit on open files | **Fixed** |
+| On drives that only know whole seconds, a file made in the second before a recording counts as new | **Accepted.** They can't tell |

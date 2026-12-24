@@ -162,10 +162,14 @@ struct AppsView: View {
     }
 }
 
-extension FolderSize {
-    /// Says so when a part couldn't be measured.
+/// Says so when a part couldn't be measured.
+private func shownSize(_ size: Int64, isIncomplete: Bool) -> String {
+    isIncomplete ? "at least " + size.formattedSize : size.formattedSize
+}
+
+private extension FolderSize {
     var shown: String {
-        unreadable > 0 ? "at least " + allocated.formattedSize : allocated.formattedSize
+        shownSize(allocated, isIncomplete: unreadable > 0)
     }
 }
 
@@ -237,7 +241,8 @@ private struct AppDetail: View {
 
     var body: some View {
         let related = model.related[app.path], size = model.sizes[app.path]
-        let certain = (related ?? []).filter { $0.evidence == .certain }.reduce(0) { $0 + $1.size }
+        let own = (related ?? []).filter { $0.evidence == .certain }
+        let certain = shownSize(own.reduce(0) { $0 + $1.size }, isIncomplete: own.contains(where: \.isIncomplete))
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 14) {
@@ -253,7 +258,7 @@ private struct AppDetail: View {
                     StatTile(title: "App", value: size?.shown ?? "…")
                     StatTile(
                         title: "Its own data",
-                        value: related == nil ? "…" : certain.formattedSize,
+                        value: related == nil ? "…" : certain,
                         detail: "Certain matches only"
                     )
                 }
@@ -312,7 +317,8 @@ private struct AppDetail: View {
                         IconView(image: PathIcon.image(item.path), size: 18)
                         PathText(path: item.path)
                         Spacer(minLength: 8)
-                        Text(item.size.formattedSize).monospacedDigit().foregroundStyle(.secondary)
+                        Text(shownSize(item.size, isIncomplete: item.isIncomplete)).monospacedDigit()
+                            .foregroundStyle(.secondary)
                     }
                     .font(.callout).help(item.reason).contextMenu { PathMenu(path: item.path) }
                 }

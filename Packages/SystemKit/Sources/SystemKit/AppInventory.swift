@@ -55,6 +55,8 @@ public struct RelatedItem: Sendable, Hashable, Identifiable {
     /// Why it's thought to belong to the app.
     public var reason: String
     public var size: Int64
+    /// Some of it couldn't be measured.
+    public var isIncomplete = false
 
     public var id: String {
         path

@@ -65,7 +65,8 @@ public struct FolderSize: Codable, Sendable, Equatable {
                 limit.rlim_cur = min(10240, limit.rlim_max)
                 guard setrlimit(RLIMIT_NOFILE, &limit) == 0 else { return 100 }
             }
-            return 1500
+            // Several walks can run at once, and the program needs some for itself.
+            return min(1500, Int(limit.rlim_cur) / 6)
         }()
 
         var result: FolderSize

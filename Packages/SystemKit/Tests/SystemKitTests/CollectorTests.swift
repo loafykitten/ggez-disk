@@ -324,10 +324,16 @@ struct DriveHealthTests {
             id.uuidString,
         ])
         let dates = [Date(timeIntervalSince1970: 1), Date(timeIntervalSince1970: 5)]
-        #expect(DriveHealth.backupDates(["Destinations": [["SnapshotDates": dates]]]) == dates)
-        #expect(DriveHealth.backupDates(["Destinations": [["SnapshotDates": "odd"]]]) == nil)
-        #expect(DriveHealth.backupDates(["Destinations": "odd"]) == nil)
-        #expect(DriveHealth.backupDates([:]) == [])
+        func history(_ destinations: Any) -> BackupState.History {
+            DriveHealth.history(["Destinations": destinations])
+        }
+        #expect(history([["SnapshotDates": dates]]) == .last(dates[1]))
+        #expect(history([["SnapshotDates": [Date]()]]) == .noneYet)
+        #expect(history([["SnapshotDates": dates], ["Other": 1]]) == .last(dates[1]))
+        for odd: Any in [[["SnapshotDates": "odd"]], [[String: Any]()], "odd", [[String: Any]]()] {
+            #expect(history(odd) == .unclear)
+        }
+        #expect(DriveHealth.history([:]) == .unclear)
     }
 }
 

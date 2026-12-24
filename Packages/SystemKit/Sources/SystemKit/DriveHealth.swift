@@ -90,14 +90,20 @@ public struct PhysicalDrive: Sendable, Hashable, Identifiable {
 public struct BackupState: Sendable, Hashable {
     /// Names of the drives Time Machine backs up to. Empty if it isn't set up.
     public var destinations: [String]
-    public var lastBackup: Date?
-    /// Whether the date could be read, which needs Full Disk Access.
-    public var isDateKnown: Bool
+    public var history: History
 
-    public init(destinations: [String], lastBackup: Date?, isDateKnown: Bool) {
+    public enum History: Sendable, Hashable {
+        case last(Date)
+        case noneYet
+        /// Reading it needs Full Disk Access.
+        case noAccess
+        /// The notes are there, but don't say it in a way we know.
+        case unclear
+    }
+
+    public init(destinations: [String], history: History) {
         self.destinations = destinations
-        self.lastBackup = lastBackup
-        self.isDateKnown = isDateKnown
+        self.history = history
     }
 }
 
@@ -234,27 +240,22 @@ public enum DriveHealth {
         guard info["Destinations"] == nil || info["Destinations"] is [[String: Any]] else { return nil }
         let names = (info["Destinations"] as? [[String: Any]])?
             .map { $0["Name"] as? String ?? "a drive without a name" } ?? []
-        let settings = FileManager.default.contents(atPath: "/Library/Preferences/com.apple.TimeMachine.plist")
-            .flatMap {
-                (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String: Any]
-            }
-        let dates = settings.flatMap(backupDates)
-        return BackupState(
-            destinations: names, lastBackup: dates?.max(), isDateKnown: dates != nil
-        )
+        let notes = "/Library/Preferences/com.apple.TimeMachine.plist"
+        guard let data = FileManager.default.contents(atPath: notes) else {
+            return BackupState(destinations: names, history: access(notes, R_OK) == 0 ? .unclear : .noAccess)
+        }
+        let settings = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        return BackupState(destinations: names, history: settings.map(history) ?? .unclear)
     }
 
-    /// Nil if the notes about finished backups don't look like they should. An empty list is an answer.
-    static func backupDates(_ settings: [String: Any]) -> [Date]? {
-        guard let destinations = settings["Destinations"] else { return [] }
-        guard let list = destinations as? [[String: Any]] else { return nil }
-        var dates: [Date] = []
-        for destination in list {
-            guard let entry = destination["SnapshotDates"] else { continue }
-            guard let known = entry as? [Date] else { return nil }
-            dates += known
-        }
-        return dates
+    /// Only a list of dates is an answer, even an empty one. If it's missing or looks different, that
+    /// says nothing about backups.
+    static func history(_ settings: [String: Any]) -> BackupState.History {
+        guard let list = settings["Destinations"] as? [[String: Any]], !list.isEmpty else { return .unclear }
+        let dates = list.map { $0["SnapshotDates"] as? [Date] }
+        // A date is a date, whatever the other destinations say.
+        if let last = dates.compactMap(\.self).joined().max() { return .last(last) }
+        return dates.allSatisfy { $0 != nil } ? .noneYet : .unclear
     }
 
     /// Those of the startup drive. Nil if macOS couldn't say.

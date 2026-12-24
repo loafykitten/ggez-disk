@@ -47,7 +47,8 @@ final class UsingModel {
         didSet { if question != oldValue { message = nil } }
     }
 
-    var drive: String?
+    private(set) var drive: String?
+    @ObservationIgnored private var driveSystem: FileSystemID?
     var portFilter = ""
     var showsUDP = false
     private(set) var holders: [Question: [Holder]] = [:]
@@ -106,9 +107,10 @@ final class UsingModel {
     }
 
     /// Clears what belongs to another drive before looking at a new one.
-    func choose(_ mount: String?) {
-        guard mount != drive else { return }
-        drive = mount
+    func choose(_ mount: String?, system: FileSystemID?) {
+        // Another drive in the same place is another drive.
+        guard mount != drive || system != driveSystem else { return }
+        (drive, driveSystem) = (mount, system)
         holders[.drive] = nil
         message = nil
         namedBlocker = nil
@@ -244,8 +246,8 @@ struct UsingView: View {
         ) { _, key in
             // While a drive is being ejected, the page stays with it.
             guard !key.isEjecting else { return }
-            let mounts = key.drives.map(\.mount)
-            if using.drive == nil || !mounts.contains(using.drive ?? "") { using.choose(mounts.first) }
+            let present = key.drives.first { $0.mount == using.drive } ?? key.drives.first
+            using.choose(present?.mount, system: present?.system)
         }
     }
 
@@ -279,7 +281,15 @@ struct UsingView: View {
         switch state.question {
         case .drive:
             if !drives.isEmpty {
-                Picker("Drive", selection: Binding(get: { state.drive }, set: { state.choose($0) })) {
+                Picker(
+                    "Drive",
+                    selection: Binding(
+                        get: { state.drive },
+                        set: { mount in
+                            state.choose(mount, system: drives.first { $0.mountPath == mount }?.fileSystem)
+                        }
+                    )
+                ) {
                     ForEach(drives) { Text($0.name).tag(String?.some($0.mountPath)) }
                 }
                 .labelsHidden().fixedSize().disabled(state.isEjecting)

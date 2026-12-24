@@ -36,7 +36,7 @@ public enum Helper {
     public static let label = "cafe.loafykitten.ggez-disk.helper"
     public static let appIdentifier = "cafe.loafykitten.ggez-disk"
     /// Goes up whenever the jobs or their answers change, so the app knows to offer an update.
-    public static let version = 2
+    public static let version = 3
 }
 
 /// One message in, one answer out. The kinds of messages are in `HelperJob`.

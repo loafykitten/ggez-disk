@@ -231,7 +231,7 @@ private struct BackupCard: View {
             Spacer(minLength: 8)
             if backup.destinations.isEmpty {
                 Tag(text: "Not set up", symbol: "exclamationmark.triangle", tint: .orange)
-            } else if let last = backup.lastBackup {
+            } else if case let .last(last) = backup.history {
                 let isOld = Date.now.timeIntervalSince(last) > 14 * 86400
                 Tag(
                     text: isOld ? "Out of date" : "Up to date",
@@ -250,10 +250,12 @@ private struct BackupCard: View {
             return "Time Machine doesn't back up this Mac. If you use something else for backups, that's fine."
         }
         let place = "Backs up to \(backup.destinations.formatted(.list(type: .and)))."
-        if let last = backup
-            .lastBackup { return place + " Last backup \(last.formatted(.relative(presentation: .named)))." }
-        return place +
-            (backup.isDateKnown ? " No backup has finished yet." : " Full Disk Access is needed to see when.")
+        switch backup.history {
+        case let .last(date): return place + " Last backup \(date.formatted(.relative(presentation: .named)))."
+        case .noneYet: return place + " No backup has finished yet."
+        case .noAccess: return place + " Full Disk Access is needed to see when."
+        case .unclear: return place + " It isn't clear when it last did. Time Machine's own settings show it."
+        }
     }
 }
 
