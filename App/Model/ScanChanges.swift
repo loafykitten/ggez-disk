@@ -2,6 +2,7 @@ import DiskKit
 import FileOps
 import Foundation
 import Observation
+import Synchronization
 
 /// Compares a finished scan with an earlier one of the same place, and remembers it for next time.
 @Observable
@@ -31,6 +32,8 @@ final class ScanChanges {
     /// False until the history has been looked at, so nothing is claimed too early.
     private(set) var isReady = false
     private(set) var couldNotSave = false
+    /// The drive has nothing to recognise it by, so its scans can't be told from another drive's.
+    private(set) var isUnrecognizable = false
 
     private nonisolated struct Current {
         var id: UUID
@@ -38,6 +41,22 @@ final class ScanChanges {
         var place: String
         /// For a whole drive, where to ask how full it is.
         var drivePath: String?
+        let measured = MeasuredUse()
+    }
+
+    /// How full the drive was when the scan was last saved. Comparing it with another scan later
+    /// mustn't mix in what happened on the drive since.
+    private final nonisolated class MeasuredUse: Sendable {
+        private let bytes = Mutex<Int64?>(nil)
+
+        func measure(_ path: String?) {
+            let now = path.flatMap(Volume.usedSpace)
+            bytes.withLock { $0 = now }
+        }
+
+        var value: Int64? {
+            bytes.withLock(\.self)
+        }
     }
 
     @ObservationIgnored private let history: ScanHistory
@@ -60,12 +79,18 @@ final class ScanChanges {
         baselines = []
         isReady = false
         couldNotSave = false
+        isUnrecognizable = false
         current = nil
         chosen = nil
         snapshot = nil
     }
 
-    func scanFinished(_ snapshot: TreeSnapshot, place: String, drivePath: String?) {
+    func scanFinished(_ snapshot: TreeSnapshot, place: String?, drivePath: String?) {
+        guard let place else {
+            isUnrecognizable = true
+            isReady = true
+            return
+        }
         current = Current(id: snapshot.scan, date: .now, place: place, drivePath: drivePath)
         self.snapshot = snapshot
         update(savesScan: true)
@@ -130,7 +155,8 @@ final class ScanChanges {
         _ snapshot: TreeSnapshot, current: Current, chosen: UUID?, savesScan: Bool, history: ScanHistory
     ) -> Update {
         let tree = snapshot.tree
-        let summary = ScanSummary(tree, used: current.drivePath.flatMap(Volume.usedSpace))
+        if savesScan { current.measured.measure(current.drivePath) }
+        let summary = ScanSummary(tree, used: current.measured.value)
         let isSaved = !savesScan ? nil : history.save(summary, id: current.id, date: current.date, for: current.place)
         let records = history.records(for: current.place)
         var earlier = records.filter { $0.id != current.id && $0.date <= current.date }

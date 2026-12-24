@@ -263,7 +263,9 @@ public final class DiskScanner: Sendable {
             listing.problem = switch code {
             case ENOENT: .vanished
             case EPERM: .isPrivate
-            case EACCES: .noPermission
+            // Off limits because it belongs to the system or someone else is normal. Being locked
+            // out of one's own folder isn't.
+            case EACCES: Self.isOwnedByUser(folder.path) ? .unreadable : .noPermission
             default: .unreadable
             }
             return listing
@@ -311,6 +313,11 @@ public final class DiskScanner: Sendable {
         }
         listing.problem = .unreadable // Cancelled part-way, so the listing isn't whole.
         return listing
+    }
+
+    private static func isOwnedByUser(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_uid == getuid()
     }
 
     private func listSlowly(_ descriptor: Int32, into listing: inout Listing) {

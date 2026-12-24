@@ -31,6 +31,12 @@ struct ChangesView: View {
                     list(result)
                 }
             }
+        } else if changes.isUnrecognizable {
+            message(
+                "This drive can't be compared",
+                "questionmark.circle",
+                "It has no ID to recognise it by, so GGEZ Disk couldn't be sure it's the same drive next time."
+            )
         } else if changes.couldNotSave {
             message(
                 "Couldn't remember this scan",
@@ -157,7 +163,7 @@ private struct ChangeRow: View {
                     .clipShape(.capsule)
             }
             // Always takes its space, so the bars line up.
-            Group {
+            ZStack {
                 if let node, isGrowth, !change.isSynthetic {
                     BasketButton(session: session, node: node, isVisible: isHovering || session.selection == [node])
                 }

@@ -149,10 +149,18 @@ public struct Volume: Identifiable, Hashable, Sendable {
         space(at: path).map { $0.has_used ? $0.used : max(0, $0.size - $0.available) }
     }
 
-    /// The permanent ID of the drive that holds a path.
+    /// Names the drive that holds a path in a way that no other drive shares, now or later. Nil if
+    /// it has nothing of the kind.
     public static func permanentID(at path: String) -> String? {
-        let url = URL(filePath: path == "/" ? PathMapper.dataVolume : path)
-        return (try? url.resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString
+        let path = path == "/" ? PathMapper.dataVolume : path
+        let values = try? URL(filePath: path).resourceValues(forKeys: [.volumeUUIDStringKey, .volumeIsLocalKey])
+        if let uuid = values?.volumeUUIDString { return uuid }
+        var info = statfs()
+        guard values?.volumeIsLocal == false, statfs(path, &info) == 0 else { return nil }
+        // A network share is known by its server and name.
+        return withUnsafeBytes(of: info.f_mntfromname) { raw in
+            "share:" + String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
     }
 
     /// Free space right now, for measuring what an operation really gave back.

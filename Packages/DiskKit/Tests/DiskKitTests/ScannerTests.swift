@@ -151,6 +151,25 @@ struct ScannerTests {
     }
 }
 
+struct UnreadableTests {
+    @Test func beingLockedOutOfOnesOwnFolderIsReported() throws {
+        try withTemporaryFolder { folder in
+            let locked = folder.appending(path: "locked")
+            try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+            chmod(locked.path, 0)
+            defer { chmod(locked.path, 0o700) }
+            let counts = try DiskScanner(path: folder.path).runBlocking().tree.unreadableCounts
+            #expect(counts.all == 1 && counts.isPrivate == 0 && counts.hasFailed == 1)
+        }
+    }
+
+    @Test func systemFoldersAreNotCalledFailures() throws {
+        // Has a folder that belongs to root and is closed to everyone else.
+        let counts = try DiskScanner(path: "/private/etc").runBlocking().tree.unreadableCounts
+        #expect(counts.hasFailed == 0)
+    }
+}
+
 /// What happens while macOS holds a folder back to ask the user for permission.
 struct WaitingTests {
     /// Scans two folders, one of which doesn't open until `body` is done with the scanner.

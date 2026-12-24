@@ -195,17 +195,10 @@ private struct MergedSummary {
         func move(_ size: Int64, id: UInt64, to newPlace: Int) {
             guard let data = before[id], known.insert(id).inserted else { return }
             let oldPlace = placesInOld[Int(data.place)], size = min(size, data.size)
-            guard oldPlace != newPlace, !isLeftOutAnywhere(oldPlace), !isLeftOutAnywhere(newPlace) else { return }
-            var current = newPlace
-            while current >= 0 {
-                after[current] -= size
-                current = parents[current]
-            }
-            current = oldPlace
-            while current >= 0 {
-                after[current] += size
-                current = parents[current]
-            }
+            guard oldPlace != newPlace else { return }
+            // Places that only one scan could read are out of the sums already.
+            if !isLeftOutAnywhere(newPlace) { add(-size, from: newPlace) }
+            if !isLeftOutAnywhere(oldPlace) { add(size, from: oldPlace) }
         }
         for data in new.counted {
             move(data.size, id: data.id, to: placesInNew[Int(data.place)])
@@ -217,6 +210,15 @@ private struct MergedSummary {
             guard tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), !known.contains(tree.cloneIDs[index])
             else { continue }
             move(tree.allocatedSizes[index], id: tree.cloneIDs[index], to: place(of: NodeID(index), in: tree, &path))
+        }
+    }
+
+    private mutating func add(_ size: Int64, from place: Int) {
+        var current = place
+        while current >= 0 {
+            after[current] += size
+            fullAfter[current] += size
+            current = parents[current]
         }
     }
 

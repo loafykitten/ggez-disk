@@ -36,7 +36,8 @@ public struct FileTree: Sendable {
         /// Couldn't be listed because of macOS privacy protection, which Full Disk Access lifts for
         /// most folders. Others belong to the system or another account.
         public static let isPrivate = Flags(rawValue: 1 << 8)
-        /// Couldn't be listed because something went wrong, rather than for lack of permission.
+        /// Couldn't be listed although it should have been: an error, or the user's own folder without
+        /// permission to read it.
         public static let hasFailed = Flags(rawValue: 1 << 9)
     }
 

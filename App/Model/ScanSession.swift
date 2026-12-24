@@ -178,11 +178,11 @@ final class ScanSession: Identifiable {
     }
 
     /// Names what is scanned in the history: by the drive's permanent ID, because names and
-    /// locations can belong to another drive next time.
-    private nonisolated static func place(of target: ScanTarget) -> String {
-        let drive = Volume.permanentID(at: target.path) ?? "none"
+    /// locations can belong to another drive next time. Nil if the drive has no such ID.
+    private nonisolated static func place(of target: ScanTarget) -> String? {
+        guard let drive = Volume.permanentID(at: target.path) else { return nil }
         return switch target {
-        case let .volume(path): "volume:" + drive + (drive == "none" ? ":" + path : "")
+        case .volume: "volume:" + drive
         case let .folder(path): "folder:" + drive + ":" + PathMapper.system.finderPath(path)
         }
     }
@@ -274,6 +274,8 @@ final class ScanSession: Identifiable {
         }
         let result = await scanner.run()
         ticker.cancel()
+        let target = target
+        let finishedPlace = await inBackground { _ in Self.place(of: target) }
         let removals = removals
         var finished: (tree: FileTree, unreadable: (all: Int, isPrivate: Int, hasFailed: Int))
         var applied: Int
@@ -286,8 +288,6 @@ final class ScanSession: Identifiable {
                 return (tree, tree.unreadableCounts)
             }
         } while removals.count != applied && scanID == id
-        let target = target
-        let finishedPlace = await inBackground { _ in Self.place(of: target) }
         guard scanID == id else {
             return
         }

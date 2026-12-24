@@ -146,6 +146,38 @@ struct ComparisonTests {
         #expect(result.grew.isEmpty && result.shrank.isEmpty)
     }
 
+    /// Folders holding one file each, described by the ID of its data.
+    private func holding(_ folders: [(String, UInt64)], unreadable: String? = nil) -> FileTree {
+        var tree = FileTree(rootPath: "/r")
+        let first = tree.appendChildren(folders.map { item($0.0, folder: true) }, to: 0)
+        for (index, folder) in folders.enumerated() {
+            if folder.0 == unreadable {
+                tree.setFlag(.unreadable, on: first + NodeID(index))
+                continue
+            }
+            let count = UInt32(folders.count { $0.1 == folder.1 })
+            tree.appendChildren(
+                [item("movie", 500 * mega, id: folder.1, links: count, cloneID: folder.1)], to: first + NodeID(index)
+            )
+        }
+        tree.refresh()
+        return tree
+    }
+
+    @Test func movedAndThenReplacedIsGrowth() {
+        let result = compare(holding([("Downloads", 1)]), holding([("Downloads", 2), ("Movies", 1)]))
+        #expect(result.grew.reduce(0) { $0 + $1.amount } == 500 * mega)
+        #expect(result.shrank.isEmpty)
+        #expect(result.total == 500 * mega)
+    }
+
+    @Test func losingAccessToOneOfTwoCopiesIsNoChange() {
+        let both = holding([("A", 1), ("B", 1)]), one = holding([("A", 1), ("B", 1)], unreadable: "A")
+        for result in [compare(both, one), compare(one, both)] {
+            #expect(result.grew.isEmpty && result.shrank.isEmpty && result.total == 0)
+        }
+    }
+
     @Test func oneBigFileReplacingAnotherIsSeen() {
         let old = scan([("Users/me/Downloads/old.mov", 5000 * mega), ("Users/me/x", 20 * mega)])
         let new = scan([("Users/me/Downloads/new.mov", 5000 * mega), ("Users/me/x", 20 * mega)])

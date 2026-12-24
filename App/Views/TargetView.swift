@@ -125,9 +125,10 @@ struct TargetView: View {
         } else if session.failedCount > 0 || (session.unreadableCount > 0 && !isStartup) {
             // On the startup drive, what's left belongs to macOS itself. That's normal, and only
             // mentioned where the unaccounted space is explained.
+            let count = isStartup ? session.failedCount : session.unreadableCount
             Banner(
                 symbol: "lock",
-                text: "Couldn't read \(session.unreadableCount.counted("folder")), so sizes may be a little low.",
+                text: "Couldn't read \(count.counted("folder")), so sizes may be a little low.",
                 onDismiss: { session.hidesUnreadableNotice = true }
             )
         }
