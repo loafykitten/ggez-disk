@@ -211,3 +211,7 @@ One review, 5 findings. Fixed: a test for that boundary. Not changed: a list can
 | Any failure to read Time Machine's notes was blamed on missing access | **Fixed.** Only a refusal is |
 | With two backup drives and one that isn't understood, the other's old date counted as "out of date" | **Fixed.** Says which part is known, and gives no verdict |
 | "Ejected" vanished at once; a failed eject with another drive in its place kept loading | **Fixed** |
+
+### Astra, fifth re-check (`558bed0`): **green light**
+
+One small leftover, that "ejected" could still vanish if macOS was slow to drop the drive from its list. **Fixed.**

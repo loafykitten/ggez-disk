@@ -49,6 +49,7 @@ final class UsingModel {
 
     private(set) var drive: String?
     @ObservationIgnored private var driveSystem: FileSystemID?
+    @ObservationIgnored private var ejectedSystem: FileSystemID?
     /// Goes up with every choice. Each one needs a fresh look, even at the same place.
     private(set) var choices = 0
     var portFilter = ""
@@ -112,6 +113,8 @@ final class UsingModel {
     func choose(_ mount: String?, system: FileSystemID?) {
         // Another drive in the same place is another drive.
         guard mount != drive || system != driveSystem else { return }
+        // Still on the list for a moment after it was ejected.
+        if let system, system == ejectedSystem { return }
         (drive, driveSystem) = (mount, system)
         choices += 1
         holders[.drive] = nil
@@ -131,7 +134,7 @@ final class UsingModel {
                 first: volume.fileSystem.first, second: volume.fileSystem.second
             )
             try await system.actions.eject(volume.mountPath, expected: identity)
-            ejected = volume.name
+            (ejected, ejectedSystem) = (volume.name, volume.fileSystem)
             if drive == volume.mountPath {
                 (drive, driveSystem) = (nil, nil)
                 holders[.drive] = nil
