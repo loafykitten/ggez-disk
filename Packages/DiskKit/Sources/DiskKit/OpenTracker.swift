@@ -7,7 +7,7 @@ import Synchronization
 /// doesn't return until they answer, and nothing else says why.
 final class OpenTracker: Sendable {
     private struct Attempt {
-        var path: String
+        var node: NodeID
         var started: ContinuousClock.Instant
     }
 
@@ -21,8 +21,8 @@ final class OpenTracker: Sendable {
         slots = (0 ..< max(1, workers)).map { _ in Slot() }
     }
 
-    func begin(worker: Int, path: String, at now: ContinuousClock.Instant = .now) {
-        slots[worker].attempt.withLock { $0 = Attempt(path: path, started: now) }
+    func begin(worker: Int, node: NodeID, at now: ContinuousClock.Instant = .now) {
+        slots[worker].attempt.withLock { $0 = Attempt(node: node, started: now) }
     }
 
     func end(worker: Int) {
@@ -30,7 +30,7 @@ final class OpenTracker: Sendable {
     }
 
     /// The folder that has been waiting longest, if that's at least this long.
-    func waiting(atLeast limit: Duration, now: ContinuousClock.Instant = .now) -> String? {
+    func waiting(atLeast limit: Duration, now: ContinuousClock.Instant = .now) -> NodeID? {
         var oldest: Attempt?
         for slot in slots {
             if let attempt = slot.attempt.withLock({ $0 }) {
@@ -42,6 +42,6 @@ final class OpenTracker: Sendable {
             }
         }
         guard let oldest, now - oldest.started >= limit else { return nil }
-        return oldest.path
+        return oldest.node
     }
 }

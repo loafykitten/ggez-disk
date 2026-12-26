@@ -21,9 +21,8 @@ public enum VolumeScan {
         let scanned = tree.scannedSize
         for node in tree.children(FileTree.root) where tree.kind(node) == .synthetic {
             let isSystem = tree.rawName(node) == systemName
-            tree.setSyntheticSize(isSystem ? volume.systemSize : volume.used - scanned, of: node)
+            tree.updateSyntheticSize(isSystem ? volume.systemSize : volume.used - scanned, of: node)
         }
-        tree.refresh()
     }
 }
 

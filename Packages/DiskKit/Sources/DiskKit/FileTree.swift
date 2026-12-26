@@ -41,37 +41,53 @@ public struct FileTree: Sendable {
         public static let hasFailed = Flags(rawValue: 1 << 9)
         /// This node has an entry in `shared`, so `sharedStorage(_:)` only searches when set.
         static let hasSharedEntry = Flags(rawValue: 1 << 10)
+        /// Compact storage bits for private size and clone ID, avoiding two 8-byte arrays per node.
+        static let privateEqualsAlloc = Flags(rawValue: 1 << 11)
+        static let privateIsZero = Flags(rawValue: 1 << 12)
+        static let cloneEqualsFileID = Flags(rawValue: 1 << 13)
+        static let hasCustomCloneID = Flags(rawValue: 1 << 14)
+
+        static let storageBits: Flags = [
+            .hasSharedEntry, .privateEqualsAlloc, .privateIsZero, .cloneEqualsFileID, .hasCustomCloneID,
+        ]
     }
 
     public static let root: NodeID = 0
 
     /// The folder that was scanned, as an absolute path with no trailing slash (except "/").
     public let rootPath: String
+    let rootPathUTF8: [UInt8]
     public internal(set) var fileSystem: FileSystemID
 
-    // One element per item.
+    /// Per-directory metadata, stored only for folders (~10% of nodes) instead of every file.
+    struct DirInfo {
+        var firstChild: UInt32 = 0
+        var childCount: UInt32 = 0
+        var itemCount: UInt32 = 0
+        var ownModified: UInt32 = 0
+    }
+
+    // One element per item (41 bytes/node + 16 bytes/folder).
     var parents: ContiguousArray<UInt32> = []
-    var firstChildren: ContiguousArray<UInt32> = []
-    var childCounts: ContiguousArray<UInt32> = []
     var nameOffsets: ContiguousArray<UInt32> = []
     var nameLengths: ContiguousArray<UInt16> = []
     var kinds: ContiguousArray<Kind> = []
     var flags: ContiguousArray<Flags> = []
-    var logicalSizes: ContiguousArray<Int64> = []
-    var allocatedSizes: ContiguousArray<Int64> = []
-    var privateSizes: ContiguousArray<Int64> = []
+    /// For directories: index into `dirs`. For all other items: `logicalSize` bit pattern.
+    var logicalOrDir: ContiguousArray<UInt64> = []
     var fileIDs: ContiguousArray<UInt64> = []
-    var modified: ContiguousArray<UInt32> = []
-
-    // Computed by `refresh()`. For folders these cover everything inside.
+    /// For folders: total allocated size inside. For ordinary files: own allocated size. For shared copies: 0.
     var totals: ContiguousArray<Int64> = []
-    var itemCounts: ContiguousArray<UInt32> = []
+    /// For folders: newest modification date inside (or own date if empty). For files: own modification date.
     var newest: ContiguousArray<UInt32> = []
 
+    var dirs: ContiguousArray<DirInfo> = []
     var names: ContiguousArray<UInt8> = []
 
-    /// Which data each file holds. Kept for every file, because an ordinary one can gain a clone later.
-    var cloneIDs: ContiguousArray<UInt64> = []
+    /// Only for files whose private size is strictly between 0 and their allocated size.
+    var partialPrivateSizes: [NodeID: Int64] = [:]
+    /// Only for files whose clone ID is non-zero and differs from their file ID.
+    var customCloneIDs: [NodeID: UInt64] = [:]
 
     /// Only for items with hardlinks or full clones. Always sorted by node.
     struct SharedStorage {
@@ -79,12 +95,15 @@ public struct FileTree: Sendable {
         var linkCount: UInt32
         var cloneCount: UInt32
         var owner: NodeID = 0
+        var allocatedSize: Int64 = 0
+        var cloneID: UInt64 = 0
     }
 
     var shared: ContiguousArray<SharedStorage> = []
 
     init(rootPath: String, fileSystem: FileSystemID = .init(), rootFileID: UInt64 = 0) {
         self.rootPath = rootPath
+        rootPathUTF8 = Array(rootPath.utf8)
         self.fileSystem = fileSystem
         let name = rootPath == "/" ? "/" : (rootPath as NSString).lastPathComponent
         names.append(contentsOf: name.utf8)
@@ -120,12 +139,39 @@ public struct FileTree: Sendable {
     }
 
     public func logicalSize(_ node: NodeID) -> Int64 {
-        logicalSizes[Int(node)]
+        let index = Int(node)
+        return kinds[index] == .directory ? 0 : Int64(bitPattern: logicalOrDir[index])
     }
 
     /// The item's own allocation, even when another entry is the one being counted.
     public func allocatedSize(_ node: NodeID) -> Int64 {
-        allocatedSizes[Int(node)]
+        let index = Int(node)
+        if kinds[index] == .directory { return 0 }
+        if flags[index].contains(.sharedCopy) {
+            return sharedStorage(node)?.allocatedSize ?? 0
+        }
+        return totals[index]
+    }
+
+    func privateSize(of node: NodeID) -> Int64? {
+        let index = Int(node)
+        let flag = flags[index]
+        guard flag.contains(.hasPrivateSize) else { return nil }
+        if flag.contains(.privateIsZero) { return 0 }
+        if flag.contains(.privateEqualsAlloc) { return allocatedSize(node) }
+        return partialPrivateSizes[node] ?? 0
+    }
+
+    func cloneID(at index: Int) -> UInt64 {
+        let flag = flags[index]
+        if flag.contains(.cloneEqualsFileID) { return fileIDs[index] }
+        if flag.contains(.hasCustomCloneID) {
+            if flag.contains(.hasSharedEntry) {
+                return sharedStorage(NodeID(index))?.cloneID ?? 0
+            }
+            return customCloneIDs[NodeID(index)] ?? 0
+        }
+        return 0
     }
 
     public func fileID(_ node: NodeID) -> UInt64 {
@@ -134,7 +180,9 @@ public struct FileTree: Sendable {
 
     /// Number of items inside, not counting the item itself.
     public func itemCount(_ node: NodeID) -> Int {
-        Int(itemCounts[Int(node)])
+        let index = Int(node)
+        guard kinds[index] == .directory else { return 0 }
+        return Int(dirs[Int(logicalOrDir[index])].itemCount)
     }
 
     /// When the item last changed. For a folder, the newest change of any file inside.
@@ -153,8 +201,10 @@ public struct FileTree: Sendable {
 
     /// The slots holding a folder's children, including removed ones.
     func childRange(_ node: NodeID) -> Range<NodeID> {
-        let first = firstChildren[Int(node)]
-        return first ..< first + childCounts[Int(node)]
+        let index = Int(node)
+        guard kinds[index] == .directory else { return 0 ..< 0 }
+        let dir = dirs[Int(logicalOrDir[index])]
+        return dir.firstChild ..< dir.firstChild + dir.childCount
     }
 
     public func children(_ node: NodeID) -> [NodeID] {
@@ -243,6 +293,40 @@ public struct FileTree: Sendable {
             current = parents[Int(current)]
         }
         return (rootPath == "/" ? "" : rootPath) + "/" + parts.reversed().joined(separator: "/")
+    }
+
+    /// Writes the NUL-terminated UTF-8 path of `node` into `buffer` without allocating a `String`.
+    func writeCPath(of node: NodeID, into buffer: inout [UInt8], scratch: inout [NodeID]) {
+        buffer.removeAll(keepingCapacity: true)
+        if node == Self.root {
+            buffer.append(contentsOf: rootPathUTF8)
+            buffer.append(0)
+            return
+        }
+        scratch.removeAll(keepingCapacity: true)
+        var current = node
+        while current != Self.root {
+            scratch.append(current)
+            current = parents[Int(current)]
+        }
+        if !(rootPathUTF8.count == 1 && rootPathUTF8[0] == UInt8(ascii: "/")) {
+            buffer.append(contentsOf: rootPathUTF8)
+        }
+        names.withUnsafeBufferPointer { namesBuf in
+            guard let base = namesBuf.baseAddress else { return }
+            var i = scratch.count - 1
+            while i >= 0 {
+                let id = Int(scratch[i])
+                buffer.append(UInt8(ascii: "/"))
+                let start = Int(nameOffsets[id])
+                let len = Int(nameLengths[id])
+                if len > 0 {
+                    buffer.append(contentsOf: UnsafeBufferPointer(start: base + start, count: len))
+                }
+                i -= 1
+            }
+        }
+        buffer.append(0)
     }
 
     /// Finds an item by its path below the root.
@@ -363,31 +447,46 @@ public struct FileTree: Sendable {
     private mutating func append(_ item: NewItem, nameOffset: UInt32, nameLength: Int, parent: NodeID) {
         let node = NodeID(kinds.count)
         let isShared = item.linkCount > 1 || item.cloneCount > 1
-        var itemFlags = item.flags
-        if isShared {
-            itemFlags.insert(.hasSharedEntry)
-        } else {
-            itemFlags.remove(.hasSharedEntry)
+        var itemFlags = item.flags.subtracting(.storageBits)
+        if isShared { itemFlags.insert(.hasSharedEntry) }
+        if itemFlags.contains(.hasPrivateSize) {
+            if item.privateSize == 0 {
+                itemFlags.insert(.privateIsZero)
+            } else if item.privateSize == item.allocatedSize {
+                itemFlags.insert(.privateEqualsAlloc)
+            } else {
+                partialPrivateSizes[node] = item.privateSize
+            }
         }
+        if item.cloneID != 0 {
+            if item.cloneID == item.fileID {
+                itemFlags.insert(.cloneEqualsFileID)
+            } else {
+                itemFlags.insert(.hasCustomCloneID)
+                if !isShared { customCloneIDs[node] = item.cloneID }
+            }
+        }
+
         parents.append(parent)
-        firstChildren.append(0)
-        childCounts.append(0)
         nameOffsets.append(nameOffset)
         nameLengths.append(UInt16(nameLength))
         kinds.append(item.kind)
         flags.append(itemFlags)
-        logicalSizes.append(item.logicalSize)
-        allocatedSizes.append(item.allocatedSize)
-        privateSizes.append(item.privateSize)
         fileIDs.append(item.fileID)
-        modified.append(item.modified)
-        cloneIDs.append(item.cloneID)
-        totals.append(item.kind == .directory ? 0 : item.allocatedSize)
-        itemCounts.append(0)
+        if item.kind == .directory {
+            let dirIndex = UInt64(dirs.count)
+            dirs.append(DirInfo(ownModified: item.modified))
+            logicalOrDir.append(dirIndex)
+            totals.append(0)
+        } else {
+            logicalOrDir.append(UInt64(bitPattern: item.logicalSize))
+            totals.append(item.allocatedSize)
+        }
         newest.append(item.modified)
         if isShared {
             shared.append(SharedStorage(
-                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount
+                node: node, linkCount: item.linkCount, cloneCount: item.cloneCount,
+                allocatedSize: item.allocatedSize, cloneID: item.cloneID
             ))
         }
     }
@@ -400,12 +499,15 @@ public struct FileTree: Sendable {
     @discardableResult
     mutating func appendChildren(_ batch: Batch, to folder: NodeID) -> NodeID {
         let first = NodeID(kinds.count)
-        firstChildren[Int(folder)] = first
-        childCounts[Int(folder)] = UInt32(batch.items.count)
+        let addCount = batch.items.count
+        let folderDir = Int(logicalOrDir[Int(folder)])
+        dirs[folderDir].firstChild = first
+        dirs[folderDir].childCount = UInt32(addCount)
+        guard addCount > 0 else { return first }
         let baseNameOffset = names.count
         names.append(contentsOf: batch.names)
         var previousEnd = 0
-        for index in batch.items.indices {
+        for index in 0 ..< addCount {
             let end = batch.nameEnds[index]
             append(
                 batch.items[index], nameOffset: UInt32(baseNameOffset + previousEnd),
@@ -423,168 +525,24 @@ public struct FileTree: Sendable {
     /// Sets the size of a synthetic item. Call `refresh()` afterwards.
     mutating func setSyntheticSize(_ size: Int64, of node: NodeID) {
         precondition(kinds[Int(node)] == .synthetic)
-        allocatedSizes[Int(node)] = max(0, size)
+        totals[Int(node)] = max(0, size)
     }
 
-    // MARK: Changing
-
-    /// Takes items out of the tree after they were trashed, moved away or deleted.
-    ///
-    /// `released` means the files are really gone. Files in the Trash still hold on to storage
-    /// they share, so what the remaining copies would free doesn't change.
-    public mutating func remove(_ nodes: some Sequence<NodeID>, released: Bool) {
-        let nodes = withoutNested(nodes).filter { $0 != Self.root }
-        let shares = released ? shares(of: nodes) : ReleasedShares()
-        for node in nodes {
-            flags[Int(node)].insert(.removed)
+    /// Updates a synthetic item and adjusts ancestor totals in O(depth), avoiding a full `refresh()`.
+    mutating func updateSyntheticSize(_ size: Int64, of node: NodeID) {
+        precondition(kinds[Int(node)] == .synthetic)
+        let newSize = max(0, size)
+        let oldSize = totals[Int(node)]
+        totals[Int(node)] = newSize
+        guard !flags[Int(node)].contains(.removed), node != Self.root else { return }
+        let delta = newSize - oldSize
+        guard delta != 0 else { return }
+        var current = parents[Int(node)]
+        while true {
+            totals[Int(current)] += delta
+            guard current != Self.root else { return }
+            current = parents[Int(current)]
         }
-        release(shares)
-        refresh()
-    }
-
-    /// Hardlinks and clones that go away when files are deleted.
-    public struct ReleasedShares: Sendable {
-        var links: [UInt64: UInt32] = [:]
-        var clones: [UInt64: UInt32] = [:]
-
-        public init() {}
-
-        public var isEmpty: Bool {
-            links.isEmpty && clones.isEmpty
-        }
-
-        public mutating func merge(_ other: ReleasedShares) {
-            links.merge(other.links, uniquingKeysWith: +)
-            clones.merge(other.clones, uniquingKeysWith: +)
-        }
-    }
-
-    /// What deleting these items takes away from copies elsewhere, in this scan or another.
-    public func shares(of nodes: [NodeID]) -> ReleasedShares {
-        var gone: [NodeID] = []
-        for node in withoutNested(nodes) {
-            forEachItem(in: node) { gone.append($0) }
-        }
-        var shares = ReleasedShares()
-        for node in gone {
-            if let info = sharedStorage(node), info.linkCount > 1 { shares.links[fileIDs[Int(node)], default: 0] += 1 }
-        }
-        var seen: Set<UInt64> = []
-        for node in gone {
-            guard let info = sharedStorage(node), info.cloneCount > 1, seen.insert(fileIDs[Int(node)]).inserted
-            else { continue }
-            // Clones are counted per file, so one goes only when its last link does.
-            if info.linkCount <= shares.links[fileIDs[Int(node)]] ?? 1 {
-                shares.clones[cloneIDs[Int(node)], default: 0] += 1
-            }
-        }
-        return shares
-    }
-
-    /// Tells the remaining copies that others are gone. Returns whether that concerned any.
-    @discardableResult
-    public mutating func release(_ shares: ReleasedShares) -> Bool {
-        guard !shares.isEmpty else { return false }
-        var isChanged = false
-        for index in shared.indices where !flags[Int(shared[index].node)].contains(.removed) {
-            let node = Int(shared[index].node)
-            if shared[index].linkCount > 1, let count = shares.links[fileIDs[node]] {
-                shared[index].linkCount = max(1, shared[index].linkCount - min(count, shared[index].linkCount))
-                isChanged = true
-            }
-            if shared[index].cloneCount > 1, let count = shares.clones[cloneIDs[node]] {
-                shared[index].cloneCount = max(1, shared[index].cloneCount - min(count, shared[index].cloneCount))
-                // Its private size has grown by an amount only a rescan can tell.
-                if shared[index].cloneCount == 1 { flags[node].remove(.hasPrivateSize) }
-                isChanged = true
-            }
-        }
-        return isChanged
-    }
-
-    public enum GraftError: Error {
-        /// The folder was removed, replaced, or isn't the one that was rescanned.
-        case mismatch
-        case tooLarge
-    }
-
-    /// Replaces the contents of `folder` with a newer scan of the same folder.
-    public mutating func graft(_ subtree: FileTree, at folder: NodeID) throws(GraftError) {
-        guard isDirectory(folder), !isRemoved(folder), subtree.rootPath == path(folder),
-              subtree.fileSystem == fileSystem, subtree.fileIDs[0] == fileIDs[Int(folder)]
-        else { throw .mismatch }
-        guard subtree.count - 1 <= DiskScanner.maximumItems - count,
-              canStore(names: subtree.names.count)
-        else { throw .tooLarge }
-
-        for child in childRange(folder) {
-            flags[Int(child)].insert(.removed)
-        }
-        let offset = NodeID(kinds.count) - 1 // Subtree item 1 becomes the next free slot.
-        let nameOffset = UInt32(names.count)
-        let rest = 1 ..< subtree.count
-
-        firstChildren[Int(folder)] = subtree.childCounts[0] == 0 ? 0 : subtree.firstChildren[0] + offset
-        childCounts[Int(folder)] = subtree.childCounts[0]
-        flags[Int(folder)] = subtree.flags[0]
-
-        parents.append(contentsOf: subtree.parents[rest].map { $0 == 0 ? folder : $0 + offset })
-        firstChildren.append(contentsOf: rest.map {
-            subtree.childCounts[$0] == 0 ? 0 : subtree.firstChildren[$0] + offset
-        })
-        childCounts.append(contentsOf: subtree.childCounts[rest])
-        nameOffsets.append(contentsOf: subtree.nameOffsets[rest].map { $0 + nameOffset })
-        nameLengths.append(contentsOf: subtree.nameLengths[rest])
-        names.append(contentsOf: subtree.names)
-        kinds.append(contentsOf: subtree.kinds[rest])
-        flags.append(contentsOf: subtree.flags[rest])
-        logicalSizes.append(contentsOf: subtree.logicalSizes[rest])
-        allocatedSizes.append(contentsOf: subtree.allocatedSizes[rest])
-        privateSizes.append(contentsOf: subtree.privateSizes[rest])
-        fileIDs.append(contentsOf: subtree.fileIDs[rest])
-        modified.append(contentsOf: subtree.modified[rest])
-        cloneIDs.append(contentsOf: subtree.cloneIDs[rest])
-        totals.append(contentsOf: subtree.totals[rest])
-        itemCounts.append(contentsOf: subtree.itemCounts[rest])
-        newest.append(contentsOf: subtree.newest[rest])
-        let newer = subtree.shared.map { info in
-            SharedStorage(node: info.node + offset, linkCount: info.linkCount, cloneCount: info.cloneCount)
-        }
-        shared.append(contentsOf: newer)
-        spreadRemoval()
-        reconcileShares(with: newer)
-        refresh()
-    }
-
-    /// Files outside a rescanned folder may have gained or lost copies inside it. The newer counts win.
-    private mutating func reconcileShares(with newer: [SharedStorage]) {
-        guard !newer.isEmpty else { return }
-        var links: [UInt64: UInt32] = [:]
-        var clones: [UInt64: UInt32] = [:]
-        for info in newer {
-            if info.linkCount > 1 { links[fileIDs[Int(info.node)]] = info.linkCount }
-            if info.cloneCount > 1 { clones[cloneIDs[Int(info.node)]] = info.cloneCount }
-        }
-        let isNew = Set(newer.map(\.node))
-        var known: [NodeID: SharedStorage] = [:]
-        for info in shared {
-            known[info.node] = info
-        }
-        for index in 0 ..< count where kinds[index] == .file && !flags[index].contains(.removed) {
-            let node = NodeID(index)
-            let linkCount = links[fileIDs[index]]
-            let cloneCount = cloneIDs[index] == 0 ? nil : clones[cloneIDs[index]]
-            guard linkCount != nil || cloneCount != nil, !isNew.contains(node) else { continue }
-            var info = known[node] ?? SharedStorage(node: node, linkCount: 1, cloneCount: 0)
-            if let linkCount { info.linkCount = linkCount }
-            if let cloneCount {
-                info.cloneCount = cloneCount
-                privateSizes[index] = 0 // Fully shared now, so nothing is certain to come back.
-            }
-            flags[index].insert(.hasSharedEntry)
-            known[node] = info
-        }
-        shared = ContiguousArray(known.values.sorted { $0.node < $1.node })
     }
 
     func canStore(names more: Int) -> Bool {
@@ -598,8 +556,7 @@ public struct FileTree: Sendable {
 
     func shareKey(_ info: SharedStorage) -> ShareKey {
         // Hardlinks to a cloned file have its clone ID too, so clone groups cover both.
-        info.cloneCount > 1 && cloneIDs[Int(info.node)] != 0
-            ? .clone(cloneIDs[Int(info.node)]) : .link(fileIDs[Int(info.node)])
+        info.cloneCount > 1 && info.cloneID != 0 ? .clone(info.cloneID) : .link(fileIDs[Int(info.node)])
     }
 
     public func depth(_ node: NodeID) -> Int {

@@ -40,15 +40,24 @@ public struct ScanSummary: Codable, Sendable, Equatable {
         guard n > 0 else { return }
         // Children come after their folder in the tree, so one backwards pass adds everything up.
         var full = [Int64](repeating: 0, count: n)
+        for info in tree.shared {
+            let idx = Int(info.node)
+            if !tree.flags[idx].contains(.removed), tree.flags[idx].contains(.sharedCopy) {
+                full[idx] = info.allocatedSize
+            }
+        }
         tree.flags.withUnsafeBufferPointer { flagsBuf in
             tree.kinds.withUnsafeBufferPointer { kindsBuf in
-                tree.allocatedSizes.withUnsafeBufferPointer { allocBuf in
+                tree.totals.withUnsafeBufferPointer { totalsBuf in
                     tree.parents.withUnsafeBufferPointer { parentsBuf in
                         full.withUnsafeMutableBufferPointer { fullBuf in
                             var index = n - 1
                             while index >= 0 {
-                                if !flagsBuf[index].contains(.removed) {
-                                    if kindsBuf[index] != .directory { fullBuf[index] = allocBuf[index] }
+                                let flag = flagsBuf[index]
+                                if !flag.contains(.removed) {
+                                    if kindsBuf[index] != .directory, !flag.contains(.sharedCopy) {
+                                        fullBuf[index] = totalsBuf[index]
+                                    }
                                     if index > 0 { fullBuf[Int(parentsBuf[index])] += fullBuf[index] }
                                 }
                                 index -= 1
@@ -59,42 +68,56 @@ public struct ScanSummary: Codable, Sendable, Equatable {
             }
         }
         var places = [Int32](repeating: -1, count: n)
-        for index in 0 ..< n {
-            let flag = tree.flags[index]
-            if flag.contains(.removed) { continue }
-            let kindRaw = tree.kinds[index]
-            let parent = index == 0 ? -1 : places[Int(tree.parents[index])]
-            if index == 0 || parent >= 0 {
-                let size = tree.totals[index], larger = max(size, full[index])
-                let kind: Kind? = switch kindRaw {
-                case .directory:
-                    // Unreadable folders are kept at any size, and so is the way to them.
-                    index == 0 || larger >= Self.smallestFolder || flag.contains(.incomplete) ? .folder : nil
-                case .synthetic: .synthetic
-                default:
-                    larger >= Self.smallestFile ? .file : nil
-                }
-                if let kind {
-                    let place = Int32(names.count)
-                    places[index] = place
-                    if flag.contains(.unreadable) { unreadable.insert(place) }
-                    parents.append(parent)
-                    names.append(index == 0 ? "" : tree.rawName(NodeID(index)))
-                    sizes.append(size)
-                    fullSizes.append(full[index])
-                    kinds.append(kind)
-                }
-            }
-            if kindRaw == .file, tree.cloneIDs[index] != 0, !flag.contains(.sharedCopy) {
-                let alloc = tree.allocatedSizes[index]
-                if alloc >= Self.smallestFile || (alloc >= Self.smallestFolder && flag.contains(.hasSharedEntry)) {
-                    // The file itself if it's listed, or else the closest folder that is.
-                    var node = index
-                    while places[node] < 0, node > 0 {
-                        node = Int(tree.parents[node])
-                    }
-                    if places[node] >= 0 {
-                        counted.append(.init(id: tree.cloneIDs[index], size: alloc, place: places[node]))
+        tree.flags.withUnsafeBufferPointer { flagsBuf in
+            tree.kinds.withUnsafeBufferPointer { kindsBuf in
+                tree.totals.withUnsafeBufferPointer { totalsBuf in
+                    tree.parents.withUnsafeBufferPointer { parentsBuf in
+                        for index in 0 ..< n {
+                            let flag = flagsBuf[index]
+                            if flag.contains(.removed) { continue }
+                            let kindRaw = kindsBuf[index]
+                            let parent = index == 0 ? -1 : places[Int(parentsBuf[index])]
+                            if index == 0 || parent >= 0 {
+                                let size = totalsBuf[index], larger = max(size, full[index])
+                                let kind: Kind? = switch kindRaw {
+                                case .directory:
+                                    // Unreadable folders are kept at any size, and so is the way to them.
+                                    index == 0 || larger >= Self.smallestFolder || flag.contains(.incomplete)
+                                        ? .folder : nil
+                                case .synthetic: .synthetic
+                                default:
+                                    larger >= Self.smallestFile ? .file : nil
+                                }
+                                if let kind {
+                                    let place = Int32(names.count)
+                                    places[index] = place
+                                    if flag.contains(.unreadable) { unreadable.insert(place) }
+                                    parents.append(parent)
+                                    names.append(index == 0 ? "" : tree.rawName(NodeID(index)))
+                                    sizes.append(size)
+                                    fullSizes.append(full[index])
+                                    kinds.append(kind)
+                                }
+                            }
+                            if kindRaw == .file, !flag.contains(.sharedCopy) {
+                                let alloc = totalsBuf[index]
+                                if alloc >= Self.smallestFile
+                                    || (alloc >= Self.smallestFolder && flag.contains(.hasSharedEntry))
+                                {
+                                    let cid = tree.cloneID(at: index)
+                                    if cid != 0 {
+                                        // The file itself if it's listed, or else the closest folder that is.
+                                        var node = index
+                                        while places[node] < 0, node > 0 {
+                                            node = Int(parentsBuf[node])
+                                        }
+                                        if places[node] >= 0 {
+                                            counted.append(.init(id: cid, size: alloc, place: places[node]))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -104,10 +127,10 @@ public struct ScanSummary: Codable, Sendable, Equatable {
     /// Big files, and smaller ones that share storage. Only on drives that give data a lasting ID.
     static func isTracked(_ node: NodeID, in tree: FileTree) -> Bool {
         let index = Int(node)
-        guard tree.kinds[index] == .file, tree.cloneIDs[index] != 0,
-              tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), tree.allocatedSizes[index] >= smallestFolder
+        guard tree.kinds[index] == .file, tree.cloneID(at: index) != 0,
+              tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]), tree.totals[index] >= smallestFolder
         else { return false }
-        return tree.allocatedSizes[index] >= smallestFile || tree.flags[index].contains(.hasSharedEntry)
+        return tree.totals[index] >= smallestFile || tree.flags[index].contains(.hasSharedEntry)
     }
 
     public var totalSize: Int64 {
@@ -265,12 +288,13 @@ private struct MergedSummary {
         guard known.count < before.count else { return }
         var path: [NodeID: Int] = [0: 0]
         for index in 0 ..< tree.count {
-            let cloneID = tree.cloneIDs[index]
-            guard cloneID != 0, tree.kinds[index] == .file,
-                  tree.flags[index].isDisjoint(with: [.removed, .sharedCopy]),
-                  !known.contains(cloneID), before[cloneID] != nil
+            let flag = tree.flags[index]
+            guard tree.kinds[index] == .file,
+                  flag.isDisjoint(with: [.removed, .sharedCopy])
             else { continue }
-            move(tree.allocatedSizes[index], id: cloneID, to: place(of: NodeID(index), in: tree, &path))
+            let cloneID = tree.cloneID(at: index)
+            guard cloneID != 0, !known.contains(cloneID), before[cloneID] != nil else { continue }
+            move(tree.totals[index], id: cloneID, to: place(of: NodeID(index), in: tree, &path))
         }
     }
 

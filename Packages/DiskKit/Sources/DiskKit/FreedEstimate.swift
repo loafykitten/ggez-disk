@@ -76,10 +76,10 @@ private struct FreedCounter {
                 guard tree.kinds[index] != .directory, tree.kinds[index] != .synthetic else { return }
                 let info = tree.sharedStorage(item)
                 let file = File(
-                    allocated: tree.allocatedSizes[index],
-                    privateSize: tree.flags[index].contains(.hasPrivateSize) ? tree.privateSizes[index] : nil,
+                    allocated: info?.allocatedSize ?? tree.totals[index],
+                    privateSize: tree.privateSize(of: item),
                     mayShare: tree.flags[index].contains(.mayShareBlocks),
-                    cloneID: tree.cloneIDs[index], cloneCount: info?.cloneCount ?? 0
+                    cloneID: info?.cloneID ?? tree.cloneID(at: index), cloneCount: info?.cloneCount ?? 0
                 )
                 guard let info, info.linkCount > 1 else { return count(file, on: tree.fileSystem) }
                 let key = Key(drive: tree.fileSystem, id: tree.fileIDs[index])
