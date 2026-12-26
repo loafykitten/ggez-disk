@@ -12,7 +12,7 @@ The ideas come from Claude, GPT-6.3-Astra and Gemini Neon, each asked separately
 
 | # | Decision | Why |
 |---|---|---|
-| S1 | One app. Name **GGEZ System**, bundle ID stays `cafe.loafykitten.ggez-disk` | Full Disk Access belongs to the bundle ID and signature. Saved scans, notes and logs stay in the `GGEZ Disk` folders, so nothing has to be migrated |
+| S1 | One app. Name **GGEZ System**, bundle ID `com.artoriastech.ggez-system` since the code went public (2026-12-25) | Full Disk Access belongs to the bundle ID and signature, so it had to be granted once more. Saved scans, notes and logs stay in the `GGEZ Disk` folders, so nothing has to be migrated |
 | S2 | Admin rights through a **small separate helper**, never the app itself | The user is fine with admin rights, but a bug in a root process can do far more damage |
 | S3 | The helper knows a **fixed list of jobs**. No "run this command", no free-form arguments | Anything running under the user's account, such as a coding agent, could otherwise use it to become root |
 | S4 | Trash, Move and Delete never go through the helper | Same |
@@ -110,7 +110,7 @@ GGEZ System.app ──XPC, both sides check the other's signature──▶ helpe
    parses output                                                  fixed jobs, raw output back
 ```
 
-- `cafe.loafykitten.ggez-disk.helper`, in `/Library/PrivilegedHelperTools`, with a launchd file. launchd starts it when the app connects; it quits after 30 seconds without a connection.
+- `com.artoriastech.ggez-system.helper`, in `/Library/PrivilegedHelperTools`, with a launchd file. launchd starts it when the app connects; it quits after 30 seconds without a connection.
 - Apple's current way to install a helper needs a notarised app, which needs a certificate this Mac doesn't have. So it is installed once with the administrator password and removed the same way.
 - **Installing safely:** the app's folder can be written to by the user's other programs. The root script therefore copies the helper to a folder only root can write to **first**, checks the signature of **that copy**, and installs that.
 - **Who may connect:** only code signed with the same team and the app's identifier, and not open to debuggers. The app's first version was, so old copies are turned away. The release build loses Xcode's debugging entitlement, or another program could attach to the app and borrow its identity.

@@ -72,3 +72,7 @@ scripts/shots.sh demo light 1240x800    # pictures of every tool, with made-up d
 ```
 
 Tests that change files only run on those test drives. To try the app the same way, launch it with `--confine-operations-to /Volumes/GGEZTest`, which blocks changes anywhere else. `--demo` fills the tools with made-up data.
+
+## License
+
+[MIT](LICENSE)

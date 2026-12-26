@@ -20,7 +20,7 @@ Differences from the plan below:
 
 | # | Decision | Default | Why / alternative |
 |---|---|---|---|
-| D1 | App name | **GGEZ Disk**, bundle ID `cafe.loafykitten.ggez-disk` | Comes from the repo name. Changing the bundle ID later means granting Full Disk Access again. |
+| D1 | App name | **GGEZ Disk**, bundle ID `com.artoriastech.ggez-system` | The name comes from the repo. The bundle ID changed when the code went public, which means granting Full Disk Access again. |
 | D2 | Minimum macOS | **26** | Allows real Liquid Glass with no fallback code. This Mac runs 27. |
 | D3 | Distribution | **Personal build**, signed with your Apple Development certificate, not sandboxed | A sandboxed App Store app can't scan a whole drive properly. Giving it to other people needs a Developer ID certificate and notarization, which this Mac doesn't have. |
 | D4 | Main chart | **Sunburst** (DaisyDisk style) next to a sorted list | A treemap is denser but harder to read. |

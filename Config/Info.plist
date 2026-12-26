@@ -6,7 +6,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>cafe.loafykitten.ggez-disk.item</string>
+			<string>com.artoriastech.ggez-system.item</string>
 			<key>UTTypeDescription</key>
 			<string>GGEZ System item</string>
 			<key>UTTypeConformsTo</key>

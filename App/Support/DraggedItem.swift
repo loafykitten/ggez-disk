@@ -34,5 +34,5 @@ nonisolated struct DraggedItem: Codable, Transferable {
 }
 
 nonisolated extension UTType {
-    static let ggezItem = UTType(exportedAs: "cafe.loafykitten.ggez-disk.item")
+    static let ggezItem = UTType(exportedAs: "com.artoriastech.ggez-system.item")
 }

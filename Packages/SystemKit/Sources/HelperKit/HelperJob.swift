@@ -33,8 +33,8 @@ public struct HelperError: Error, Codable, Sendable, Equatable, LocalizedError {
 }
 
 public enum Helper {
-    public static let label = "cafe.loafykitten.ggez-disk.helper"
-    public static let appIdentifier = "cafe.loafykitten.ggez-disk"
+    public static let label = "com.artoriastech.ggez-system.helper"
+    public static let appIdentifier = "com.artoriastech.ggez-system"
     /// Goes up whenever the jobs or their answers change, so the app knows to offer an update.
     public static let version = 3
 }
